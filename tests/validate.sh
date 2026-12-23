@@ -7,7 +7,7 @@ echo "==> Validating Omarchy plugin structure at $PLUGIN_DIR"
 
 # 1. Check required files
 echo "Checking essential files..."
-for file in manifest.json README.md LICENSE BarWidget.qml Service.qml DisplayController.qml; do
+for file in manifest.json README.md LICENSE BarWidget.qml Service.qml DisplayController.qml BrightnessController.qml PresetController.qml LayoutMap.qml RotateMenu.qml EditModeView.qml ResolutionView.qml AddMonitorView.qml PresetsView.qml PreferencesView.qml DisplayModel.js ProfileModel.js PresetModel.js; do
   if [[ ! -f "$PLUGIN_DIR/$file" ]]; then
     echo "ERROR: Missing required file '$file'" >&2
     exit 1
@@ -33,9 +33,18 @@ fi
 
 # 4. QML syntax linting
 echo "Running qmllint on QML components..."
-if command -v qmllint >/dev/null 2>&1; then
-  qmllint "$PLUGIN_DIR"/*.qml
-  echo "  ✓ qmllint passed with 0 warnings"
+QMLLINT_BIN=""
+if [[ -x /usr/lib/qt6/bin/qmllint ]]; then
+  QMLLINT_BIN="/usr/lib/qt6/bin/qmllint"
+elif command -v qmllint6 >/dev/null 2>&1; then
+  QMLLINT_BIN="$(command -v qmllint6)"
+elif command -v qmllint >/dev/null 2>&1; then
+  QMLLINT_BIN="$(command -v qmllint)"
+fi
+
+if [[ -n "$QMLLINT_BIN" ]]; then
+  "$QMLLINT_BIN" --bare "$PLUGIN_DIR"/*.qml 2>/dev/null || "$QMLLINT_BIN" "$PLUGIN_DIR"/*.qml
+  echo "  ✓ qmllint passed"
 else
   echo "  ⚠ qmllint not installed, skipping QML linting"
 fi
@@ -43,6 +52,7 @@ fi
 # 5. Logic unit tests
 if command -v node >/dev/null 2>&1; then
   node "$PLUGIN_DIR/tests/test_mode_logic.js"
+  node "$PLUGIN_DIR/tests/test_preset_model.js"
 fi
 
 echo "==> All plugin validation checks passed successfully!"

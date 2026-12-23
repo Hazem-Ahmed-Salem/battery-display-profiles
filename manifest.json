@@ -2,10 +2,10 @@
   "schemaVersion": 1,
   "id": "hazem.battery.display",
   "name": "Battery Display Profiles",
-  "version": "0.5.0",
+  "version": "0.7.0",
   "author": "Hazem-Ahmed-Salem",
   "license": "MIT",
-  "description": "Automatically switches display profiles based on AC or battery power, with independent multi-monitor support and manual display controls.",
+  "description": "Automatically switches display profiles based on AC or battery power, with saved multi-monitor layout presets, bar shortcuts, optional Hz badge/feedback, and Hyprland IPC hooks.",
   "kinds": [
     "service",
     "bar-widget"
@@ -32,7 +32,12 @@
       "monitors": [],
       "monitor": "",
       "acMode": "",
-      "batteryMode": ""
+      "batteryMode": "",
+      "lowBatteryThreshold": 30,
+      "presets": [],
+      "showHzBadge": false,
+      "barShortcuts": true,
+      "switchFeedback": "off"
     },
     "schema": [
       {
@@ -49,6 +54,32 @@
         "key": "batteryMode",
         "type": "string",
         "label": "Battery mode"
+      },
+      {
+        "key": "lowBatteryThreshold",
+        "type": "integer",
+        "label": "Low-battery threshold (%)"
+      },
+      {
+        "key": "showHzBadge",
+        "type": "boolean",
+        "label": "Show refresh rate next to icon"
+      },
+      {
+        "key": "barShortcuts",
+        "type": "boolean",
+        "label": "Right-click / scroll shortcuts"
+      },
+      {
+        "key": "switchFeedback",
+        "type": "enum",
+        "label": "Power-switch feedback",
+        "options": [
+          "off",
+          "osd",
+          "notification"
+        ],
+        "defaultValue": "off"
       }
     ]
   }

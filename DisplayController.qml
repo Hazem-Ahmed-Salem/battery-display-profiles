@@ -1,19 +1,23 @@
 import QtQuick
 import Quickshell
 import Quickshell.Io
+import "DisplayModel.js" as DisplayModel
+import "ProfileModel.js" as ProfileModel
 
 Item {
     id: root
 
     property var monitors: []
+    property bool pendingRediscovery: false
 
     readonly property bool busy:
-        commandProcess.running
+        commandProcess.running || pendingRediscovery
 
     property string operation: ""
 
     property string pendingMonitorName: ""
     property string pendingMode: ""
+    property var pendingVrr: null
 
     property var pendingDiscoveryMonitors: null
     property string pendingDiscoveryError: ""
@@ -39,31 +43,36 @@ Item {
 
     function discoverMonitors() {
         if (commandProcess.running) {
-            console.log(
-                "[Battery Display Profiles] Discovery requested while another operation is running"
-            )
-
+            if (!pendingRediscovery) {
+                console.log(
+                    "[Battery Display Profiles] Queuing follow-up discovery while",
+                    operation || "another operation",
+                    "is running"
+                )
+            }
+            pendingRediscovery = true
             return false
         }
 
+        pendingRediscovery = false
         operation = "discover"
-
         pendingDiscoveryMonitors = null
         pendingDiscoveryError = ""
 
-        commandProcess.command = [
-            "hyprctl",
-            "monitors",
-            "-j"
-        ]
+        commandProcess.command = ["hyprctl", "monitors", "-j"]
 
-        console.log(
-            "[Battery Display Profiles] Discovering monitors..."
-        )
+        console.log("[Battery Display Profiles] Discovering monitors...")
 
         commandProcess.running = true
-
         return true
+    }
+
+    function flushPendingRediscovery() {
+        if (pendingRediscovery && !commandProcess.running) {
+            pendingRediscovery = false
+            console.log("[Battery Display Profiles] Running queued follow-up discovery...")
+            discoverMonitors()
+        }
     }
 
     /*
@@ -89,569 +98,77 @@ Item {
     }
 
     function autoDetectMonitor() {
-        if (!Array.isArray(monitors) || monitors.length === 0) {
-            return null
-        }
-
-        // 1. Prefer internal laptop display (eDP, LVDS)
-        for (var i = 0; i < monitors.length; i++) {
-            if (/^(eDP|LVDS)/i.test(monitors[i].name)) {
-                return monitors[i]
-            }
-        }
-
-        // 2. Prefer focused monitor
-        for (var j = 0; j < monitors.length; j++) {
-            if (monitors[j].focused === true) {
-                return monitors[j]
-            }
-        }
-
-        // 3. Fallback to first discovered monitor
-        return monitors[0]
+        return DisplayModel.autoDetectMonitor(monitors)
     }
 
     /*
      * ---------------------------------------------------------
-     * Current resolution modes lookup
-     *
-     * Finds all modes matching the monitor's active resolution,
-     * accounting for normal and rotated displays (90/270 deg).
+     * Delegated mode & resolution helpers (DisplayModel.js)
      * ---------------------------------------------------------
      */
 
     function modesForCurrentResolution(monitor) {
-        if (!monitor || !Array.isArray(monitor.availableModes) || monitor.availableModes.length === 0) {
-            return []
-        }
-
-        var currentW = Number(monitor.width)
-        var currentH = Number(monitor.height)
-        if (isNaN(currentW) || isNaN(currentH) || currentW <= 0 || currentH <= 0) {
-            return []
-        }
-
-        var matches = []
-
-        // 1. Direct match with current width and height
-        for (var i = 0; i < monitor.availableModes.length; i++) {
-            var parsed = parseMode(monitor.availableModes[i])
-            if (!parsed) continue
-
-            if (parsed.width === currentW && parsed.height === currentH) {
-                matches.push({
-                    raw: monitor.availableModes[i],
-                    normalized: normalizeMode(monitor.availableModes[i]),
-                    parsed: parsed
-                })
-            }
-        }
-
-        // 2. Swapped match for rotated displays (transform 90/270 degrees)
-        if (matches.length === 0) {
-            for (var j = 0; j < monitor.availableModes.length; j++) {
-                var parsedRot = parseMode(monitor.availableModes[j])
-                if (!parsedRot) continue
-
-                if (parsedRot.width === currentH && parsedRot.height === currentW) {
-                    matches.push({
-                        raw: monitor.availableModes[j],
-                        normalized: normalizeMode(monitor.availableModes[j]),
-                        parsed: parsedRot
-                    })
-                }
-            }
-        }
-
-        matches.sort(function(a, b) {
-            return b.parsed.refreshRate - a.parsed.refreshRate
-        })
-
-        return matches
+        return DisplayModel.modesForCurrentResolution(monitor)
     }
 
     function modeMatchesCurrentResolution(monitor, mode) {
-        if (!monitor || typeof mode !== "string" || mode.trim() === "") {
-            return false
-        }
-
-        var parsed = parseMode(mode)
-        if (!parsed) {
-            return false
-        }
-
-        var currentW = Number(monitor.width)
-        var currentH = Number(monitor.height)
-        if (isNaN(currentW) || isNaN(currentH)) {
-            return false
-        }
-
-        return (parsed.width === currentW && parsed.height === currentH) ||
-               (parsed.width === currentH && parsed.height === currentW)
+        return DisplayModel.modeMatchesCurrentResolution(monitor, mode)
     }
 
     function highestMode(monitor) {
-        if (!monitor) {
-            return ""
-        }
-
-        var matches = modesForCurrentResolution(monitor)
-        if (matches.length === 0) {
-            // Guarantee: NEVER change resolution, fallback to currentMode
-            return currentMode(monitor)
-        }
-
-        var best = matches[0]
-        for (var i = 1; i < matches.length; i++) {
-            if (matches[i].parsed.refreshRate > best.parsed.refreshRate) {
-                best = matches[i]
-            }
-        }
-
-        return best.normalized
+        return DisplayModel.highestMode(monitor)
     }
 
     function lowestMode(monitor) {
-        if (!monitor) {
-            return ""
-        }
-
-        var matches = modesForCurrentResolution(monitor)
-        if (matches.length === 0) {
-            // Guarantee: NEVER change resolution, fallback to currentMode
-            return currentMode(monitor)
-        }
-
-        // For battery mode, prefer ~60Hz if available (>= 59.0Hz)
-        // to avoid picking an unusable 24Hz/30Hz mode on HDMI/TV displays.
-        var smoothModes = []
-        for (var i = 0; i < matches.length; i++) {
-            if (matches[i].parsed.refreshRate >= 59.0) {
-                smoothModes.push(matches[i])
-            }
-        }
-
-        var candidates = (smoothModes.length > 0) ? smoothModes : matches
-        var best = candidates[0]
-        for (var j = 1; j < candidates.length; j++) {
-            if (candidates[j].parsed.refreshRate < best.parsed.refreshRate) {
-                best = candidates[j]
-            }
-        }
-
-        return best.normalized
+        return DisplayModel.lowestMode(monitor)
     }
 
-    /*
-     * ---------------------------------------------------------
-     * Resolution helper functions
-     * ---------------------------------------------------------
-     */
-
     function gcd(a, b) {
-        var x = Math.abs(a)
-        var y = Math.abs(b)
-        while (y !== 0) {
-            var t = y
-            y = x % y
-            x = t
-        }
-        return x
+        return DisplayModel.gcd(a, b)
     }
 
     function aspectRatio(width, height) {
-        var w = Number(width)
-        var h = Number(height)
-        if (isNaN(w) || isNaN(h) || w <= 0 || h <= 0) {
-            return ""
-        }
-
-        var ratio = w / h
-        if (Math.abs(ratio - 16 / 9) < 0.02) return "16:9"
-        if (Math.abs(ratio - 16 / 10) < 0.02) return "16:10"
-        if (Math.abs(ratio - 4 / 3) < 0.02) return "4:3"
-        if (Math.abs(ratio - 5 / 4) < 0.02) return "5:4"
-        if (Math.abs(ratio - 21 / 9) < 0.05 || Math.abs(ratio - 64 / 27) < 0.05) return "21:9"
-        if (Math.abs(ratio - 32 / 9) < 0.05) return "32:9"
-
-        var d = gcd(w, h)
-        var rw = w / d
-        var rh = h / d
-        if (rw < 50 && rh < 50) {
-            return rw + ":" + rh
-        }
-        return (Math.round(ratio * 10) / 10) + ":1"
+        return DisplayModel.aspectRatio(width, height)
     }
 
     function availableResolutions(monitor) {
-        if (!monitor || !Array.isArray(monitor.availableModes) || monitor.availableModes.length === 0) {
-            return []
-        }
-
-        var currentW = Number(monitor.width)
-        var currentH = Number(monitor.height)
-
-        var map = {}
-        for (var i = 0; i < monitor.availableModes.length; i++) {
-            var rawMode = monitor.availableModes[i]
-            var parsed = parseMode(rawMode)
-            if (!parsed) continue
-
-            var key = parsed.width + "x" + parsed.height
-            if (!map[key]) {
-                var isCurrent = (parsed.width === currentW && parsed.height === currentH) ||
-                                (parsed.width === currentH && parsed.height === currentW)
-                map[key] = {
-                    width: parsed.width,
-                    height: parsed.height,
-                    label: parsed.width + " × " + parsed.height,
-                    aspect: aspectRatio(parsed.width, parsed.height),
-                    pixelCount: parsed.width * parsed.height,
-                    isCurrent: isCurrent,
-                    refreshRates: [],
-                    modes: []
-                }
-            }
-
-            // Avoid duplicate refresh rates (within 0.01 Hz)
-            var rateExists = false
-            for (var r = 0; r < map[key].refreshRates.length; r++) {
-                if (Math.abs(map[key].refreshRates[r] - parsed.refreshRate) < 0.01) {
-                    rateExists = true
-                    break
-                }
-            }
-            if (!rateExists) {
-                map[key].refreshRates.push(parsed.refreshRate)
-            }
-            map[key].modes.push(rawMode)
-        }
-
-        var list = []
-        for (var k in map) {
-            if (map.hasOwnProperty(k)) {
-                // Sort refresh rates descending
-                map[k].refreshRates.sort(function(a, b) {
-                    return b - a
-                })
-                list.push(map[k])
-            }
-        }
-
-        // Sort resolutions by pixel count descending, then width descending
-        list.sort(function(a, b) {
-            if (b.pixelCount !== a.pixelCount) {
-                return b.pixelCount - a.pixelCount
-            }
-            return b.width - a.width
-        })
-
-        return list
+        return DisplayModel.availableResolutions(monitor)
     }
 
     function modesForResolution(monitor, width, height) {
-        if (!monitor || !Array.isArray(monitor.availableModes)) {
-            return []
-        }
-
-        var targetW = Number(width)
-        var targetH = Number(height)
-        if (isNaN(targetW) || isNaN(targetH)) {
-            return []
-        }
-
-        var matches = []
-        for (var i = 0; i < monitor.availableModes.length; i++) {
-            var parsed = parseMode(monitor.availableModes[i])
-            if (!parsed) continue
-
-            if ((parsed.width === targetW && parsed.height === targetH) ||
-                (parsed.width === targetH && parsed.height === targetW)) {
-                matches.push({
-                    raw: monitor.availableModes[i],
-                    normalized: normalizeMode(monitor.availableModes[i]),
-                    parsed: parsed
-                })
-            }
-        }
-
-        matches.sort(function(a, b) {
-            return b.parsed.refreshRate - a.parsed.refreshRate
-        })
-
-        return matches
+        return DisplayModel.modesForResolution(monitor, width, height)
     }
 
     function highestModeForResolution(monitor, width, height) {
-        if (!monitor) return ""
-        var matches = modesForResolution(monitor, width, height)
-        if (matches.length === 0) {
-            return currentMode(monitor)
-        }
-        return matches[0].normalized
+        return DisplayModel.highestModeForResolution(monitor, width, height)
     }
 
     function lowestModeForResolution(monitor, width, height) {
-        if (!monitor) return ""
-        var matches = modesForResolution(monitor, width, height)
-        if (matches.length === 0) {
-            return currentMode(monitor)
-        }
-
-        var smoothModes = []
-        for (var i = 0; i < matches.length; i++) {
-            if (matches[i].parsed.refreshRate >= 59.0) {
-                smoothModes.push(matches[i])
-            }
-        }
-
-        var candidates = (smoothModes.length > 0) ? smoothModes : matches
-        var best = candidates[0]
-        for (var j = 1; j < candidates.length; j++) {
-            if (candidates[j].parsed.refreshRate < best.parsed.refreshRate) {
-                best = candidates[j]
-            }
-        }
-
-        return best.normalized
+        return DisplayModel.lowestModeForResolution(monitor, width, height)
     }
 
-    /*
-     * ---------------------------------------------------------
-     * Mode normalization
-     * ---------------------------------------------------------
-     */
-
     function normalizeMode(mode) {
-        if (
-            typeof mode !== "string"
-        ) {
-            return ""
-        }
-
-        var result =
-            mode.trim()
-
-        result =
-            result.replace(
-                /Hz$/i,
-                ""
-            )
-
-        var parts =
-            result.split("@")
-
-        if (
-            parts.length !== 2
-        ) {
-            return result
-        }
-
-        var refreshRate =
-            Number(parts[1])
-
-        if (
-            isNaN(refreshRate)
-        ) {
-            return result
-        }
-
-        return (
-            parts[0] +
-            "@" +
-            refreshRate
-        )
+        return DisplayModel.normalizeMode(mode)
     }
 
     function parseMode(mode) {
-        var normalized =
-            normalizeMode(mode)
-
-        var parts =
-            normalized.split("@")
-
-        if (
-            parts.length !== 2
-        ) {
-            return null
-        }
-
-        var resolution =
-            parts[0].split("x")
-
-        if (
-            resolution.length !== 2
-        ) {
-            return null
-        }
-
-        var width =
-            Number(resolution[0])
-
-        var height =
-            Number(resolution[1])
-
-        var refreshRate =
-            Number(parts[1])
-
-        if (
-            isNaN(width) ||
-            isNaN(height) ||
-            isNaN(refreshRate)
-        ) {
-            return null
-        }
-
-        return {
-            width: width,
-            height: height,
-            refreshRate: refreshRate
-        }
+        return DisplayModel.parseMode(mode)
     }
 
     function formatRefreshRate(rate) {
-        var num = Number(rate)
-        if (isNaN(num)) {
-            return ""
-        }
-
-        if (Math.abs(num - Math.round(num)) < 0.005) {
-            num = Math.round(num)
-        } else {
-            num = Number(num.toFixed(2))
-        }
-
-        return num + " Hz"
+        return DisplayModel.formatRefreshRate(rate)
     }
 
-    /*
-     * ---------------------------------------------------------
-     * Mode comparison
-     * ---------------------------------------------------------
-     */
-
-    function modesEquivalent(
-        firstMode,
-        secondMode
-    ) {
-        var first =
-            parseMode(firstMode)
-
-        var second =
-            parseMode(secondMode)
-
-        if (
-            !first ||
-            !second
-        ) {
-            return false
-        }
-
-        if (
-            first.width !==
-                second.width ||
-            first.height !==
-                second.height
-        ) {
-            return false
-        }
-
-        /*
-         * Hyprland may report the active refresh rate
-         * slightly differently from availableModes due to DRM/KMS
-         * hardware PLL clock jitter.
-         *
-         * Example:
-         * available: 165.00
-         * active:    165.002
-         *
-         * A tolerance of 0.01 accommodates PLL jitter (<0.005)
-         * while strictly differentiating real NTSC drop-frame rates
-         * (e.g. 59.94 vs 60.00, 143.98 vs 144.00, 23.98 vs 24.00).
-         */
-        return Math.abs(
-            first.refreshRate -
-            second.refreshRate
-        ) < 0.01
+    function modesEquivalent(firstMode, secondMode) {
+        return DisplayModel.modesEquivalent(firstMode, secondMode)
     }
 
     function currentMode(monitor) {
-        if (!monitor) {
-            return ""
-        }
-
-        if (Array.isArray(monitor.availableModes) && monitor.availableModes.length > 0) {
-            var currentW = Number(monitor.width)
-            var currentH = Number(monitor.height)
-            var currentHz = Number(monitor.refreshRate)
-            var bestMode = ""
-            var bestDiff = 999999
-
-            for (var i = 0; i < monitor.availableModes.length; i++) {
-                var p = parseMode(monitor.availableModes[i])
-                if (!p) continue
-                if ((p.width === currentW && p.height === currentH) ||
-                    (p.width === currentH && p.height === currentW)) {
-                    var diff = Math.abs(p.refreshRate - currentHz)
-                    if (diff < bestDiff) {
-                        bestDiff = diff
-                        bestMode = normalizeMode(monitor.availableModes[i])
-                    }
-                }
-            }
-            if (bestMode !== "" && bestDiff < 0.5) {
-                return bestMode
-            }
-        }
-
-        return normalizeMode(
-            monitor.width +
-            "x" +
-            monitor.height +
-            "@" +
-            monitor.refreshRate
-        )
+        return DisplayModel.currentMode(monitor)
     }
 
-    /*
-     * ---------------------------------------------------------
-     * Mode validation
-     * ---------------------------------------------------------
-     */
-
-    function modeExists(
-        monitor,
-        requestedMode
-    ) {
-        if (!monitor) {
-            return false
-        }
-
-        if (
-            !Array.isArray(
-                monitor.availableModes
-            )
-        ) {
-            return false
-        }
-
-        for (
-            var i = 0;
-            i <
-                monitor.availableModes.length;
-            i++
-        ) {
-            if (
-                modesEquivalent(
-                    monitor.availableModes[i],
-                    requestedMode
-                )
-            ) {
-                return true
-            }
-        }
-
-        return false
+    function modeExists(monitor, requestedMode) {
+        return DisplayModel.modeExists(monitor, requestedMode)
     }
 
     function validateMode(
@@ -704,15 +221,7 @@ Item {
      */
 
     function escapeLuaString(value) {
-        return String(value)
-            .replace(
-                /\\/g,
-                "\\\\"
-            )
-            .replace(
-                /"/g,
-                '\\"'
-            )
+        return ProfileModel.escapeLuaString(value)
     }
 
     /*
@@ -723,7 +232,8 @@ Item {
 
     function applyMode(
         monitorName,
-        requestedMode
+        requestedMode,
+        requestedVrr
     ) {
         if (
             commandProcess.running
@@ -781,22 +291,26 @@ Item {
                 requestedMode
             )
 
+        var targetVrr =
+            ProfileModel.coerceVrr(
+                requestedVrr
+            )
+
         var lua =
-            'hl.monitor({ output = "' +
-            escapeLuaString(
-                monitorName
-            ) +
-            '", mode = "' +
-            escapeLuaString(
-                normalizedMode
-            ) +
-            '" })'
+            ProfileModel.buildMonitorLua(
+                monitorName,
+                normalizedMode,
+                targetVrr
+            )
 
         pendingMonitorName =
             monitorName
 
         pendingMode =
             normalizedMode
+
+        pendingVrr =
+            targetVrr
 
         operation = "apply"
 
@@ -963,6 +477,7 @@ Item {
                 var failedMode = pendingMode
                 pendingMonitorName = ""
                 pendingMode = ""
+                pendingVrr = null
                 modeApplyFailed(
                     failedMonitor,
                     failedMode
@@ -1022,6 +537,9 @@ Item {
         var requestedMode =
             pendingMode
 
+        var requestedVrr =
+            pendingVrr
+
         var targetMonitor =
             findMonitor(
                 monitorName
@@ -1045,11 +563,29 @@ Item {
         pendingMode =
             ""
 
+        pendingVrr =
+            null
+
         if (verified) {
+            if (requestedVrr === 0 && targetMonitor.vrr !== false) {
+                console.warn(
+                    "[Battery Display Profiles] VRR Off not honoured on",
+                    monitorName,
+                    "(vrr=" + targetMonitor.vrr + ")"
+                )
+            } else if (requestedVrr === 1 && targetMonitor.vrr !== true) {
+                console.warn(
+                    "[Battery Display Profiles] VRR not supported or not honoured on",
+                    monitorName,
+                    "(vrr=" + targetMonitor.vrr + ")"
+                )
+            }
+
             console.log(
                 "[Battery Display Profiles] Mode change verified:",
                 monitorName,
-                requestedMode
+                requestedMode,
+                requestedVrr !== null ? ("vrr=" + requestedVrr) : ""
             )
 
             modeApplied(
@@ -1129,6 +665,7 @@ Item {
                     error
 
                 completeDiscovery()
+                flushPendingRediscovery()
 
                 return
             }
@@ -1149,14 +686,19 @@ Item {
                 pendingMode =
                     ""
 
+                pendingVrr =
+                    null
+
                 modeApplyFailed(
                     failedMonitor,
                     failedMode
                 )
+                flushPendingRediscovery()
 
                 return
             }
 
+            flushPendingRediscovery()
             return
         }
 
@@ -1171,6 +713,7 @@ Item {
             "discover"
         ) {
             completeDiscovery()
+            flushPendingRediscovery()
 
             return
         }
@@ -1192,6 +735,8 @@ Item {
 
             return
         }
+
+        flushPendingRediscovery()
     }
 
     /*

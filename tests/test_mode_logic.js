@@ -1,310 +1,29 @@
-// Unit tests for DisplayController resolution preservation and auto-detection logic
+// Unit tests for DisplayModel.js and ProfileModel.js (single source of truth)
 
 const assert = require("assert");
+const DisplayModel = require("../DisplayModel.js");
+const ProfileModel = require("../ProfileModel.js");
 
-function normalizeMode(mode) {
-    if (typeof mode !== "string") return "";
-    var result = mode.trim().replace(/Hz$/i, "");
-    var parts = result.split("@");
-    if (parts.length !== 2) return result;
-    var refreshRate = Number(parts[1]);
-    if (isNaN(refreshRate)) return result;
-    return parts[0] + "@" + refreshRate;
-}
-
-function parseMode(mode) {
-    var normalized = normalizeMode(mode);
-    var parts = normalized.split("@");
-    if (parts.length !== 2) return null;
-    var resolution = parts[0].split("x");
-    if (resolution.length !== 2) return null;
-    var width = Number(resolution[0]);
-    var height = Number(resolution[1]);
-    var refreshRate = Number(parts[1]);
-    if (isNaN(width) || isNaN(height) || isNaN(refreshRate)) return null;
-    return { width, height, refreshRate };
-}
-
-function formatRefreshRate(rate) {
-    var num = Number(rate);
-    if (isNaN(num)) return "";
-    if (Math.abs(num - Math.round(num)) < 0.005) {
-        num = Math.round(num);
-    } else {
-        num = Number(num.toFixed(2));
-    }
-    return num + " Hz";
-}
-
-function modesEquivalent(firstMode, secondMode) {
-    var first = parseMode(firstMode);
-    var second = parseMode(secondMode);
-    if (!first || !second) return false;
-    if (first.width !== second.width || first.height !== second.height) {
-        return false;
-    }
-    return Math.abs(first.refreshRate - second.refreshRate) < 0.01;
-}
-
-function currentMode(monitor) {
-    if (!monitor) return "";
-    if (Array.isArray(monitor.availableModes) && monitor.availableModes.length > 0) {
-        var currentW = Number(monitor.width);
-        var currentH = Number(monitor.height);
-        var currentHz = Number(monitor.refreshRate);
-        var bestMode = "";
-        var bestDiff = 999999;
-
-        for (var i = 0; i < monitor.availableModes.length; i++) {
-            var p = parseMode(monitor.availableModes[i]);
-            if (!p) continue;
-            if ((p.width === currentW && p.height === currentH) ||
-                (p.width === currentH && p.height === currentW)) {
-                var diff = Math.abs(p.refreshRate - currentHz);
-                if (diff < bestDiff) {
-                    bestDiff = diff;
-                    bestMode = normalizeMode(monitor.availableModes[i]);
-                }
-            }
-        }
-        if (bestMode !== "" && bestDiff < 0.5) {
-            return bestMode;
-        }
-    }
-    return normalizeMode(monitor.width + "x" + monitor.height + "@" + monitor.refreshRate);
-}
-
-function modesForCurrentResolution(monitor) {
-    if (!monitor || !Array.isArray(monitor.availableModes) || monitor.availableModes.length === 0) return [];
-    var currentW = Number(monitor.width);
-    var currentH = Number(monitor.height);
-    if (isNaN(currentW) || isNaN(currentH) || currentW <= 0 || currentH <= 0) return [];
-
-    var matches = [];
-    for (var i = 0; i < monitor.availableModes.length; i++) {
-        var parsed = parseMode(monitor.availableModes[i]);
-        if (!parsed) continue;
-        if (parsed.width === currentW && parsed.height === currentH) {
-            matches.push({
-                raw: monitor.availableModes[i],
-                normalized: normalizeMode(monitor.availableModes[i]),
-                parsed: parsed
-            });
-        }
-    }
-
-    if (matches.length === 0) {
-        for (var j = 0; j < monitor.availableModes.length; j++) {
-            var parsedRot = parseMode(monitor.availableModes[j]);
-            if (!parsedRot) continue;
-            if (parsedRot.width === currentH && parsedRot.height === currentW) {
-                matches.push({
-                    raw: monitor.availableModes[j],
-                    normalized: normalizeMode(monitor.availableModes[j]),
-                    parsed: parsedRot
-                });
-            }
-        }
-    }
-
-    matches.sort(function(a, b) {
-        return b.parsed.refreshRate - a.parsed.refreshRate;
-    });
-
-    return matches;
-}
-
-function modeMatchesCurrentResolution(monitor, mode) {
-    if (!monitor || typeof mode !== "string" || mode.trim() === "") return false;
-    var parsed = parseMode(mode);
-    if (!parsed) return false;
-    var currentW = Number(monitor.width);
-    var currentH = Number(monitor.height);
-    if (isNaN(currentW) || isNaN(currentH)) return false;
-    return (parsed.width === currentW && parsed.height === currentH) ||
-           (parsed.width === currentH && parsed.height === currentW);
-}
-
-function highestMode(monitor) {
-    if (!monitor) return "";
-    var matches = modesForCurrentResolution(monitor);
-    if (matches.length === 0) return currentMode(monitor);
-    var best = matches[0];
-    for (var i = 1; i < matches.length; i++) {
-        if (matches[i].parsed.refreshRate > best.parsed.refreshRate) {
-            best = matches[i];
-        }
-    }
-    return best.normalized;
-}
-
-function lowestMode(monitor) {
-    if (!monitor) return "";
-    var matches = modesForCurrentResolution(monitor);
-    if (matches.length === 0) return currentMode(monitor);
-    var smoothModes = [];
-    for (var i = 0; i < matches.length; i++) {
-        if (matches[i].parsed.refreshRate >= 59.0) {
-            smoothModes.push(matches[i]);
-        }
-    }
-    var candidates = (smoothModes.length > 0) ? smoothModes : matches;
-    var best = candidates[0];
-    for (var j = 1; j < candidates.length; j++) {
-        if (candidates[j].parsed.refreshRate < best.parsed.refreshRate) {
-            best = candidates[j];
-        }
-    }
-    return best.normalized;
-}
-
-function gcd(a, b) {
-    var x = Math.abs(a);
-    var y = Math.abs(b);
-    while (y !== 0) {
-        var t = y;
-        y = x % y;
-        x = t;
-    }
-    return x;
-}
-
-function aspectRatio(width, height) {
-    var w = Number(width);
-    var h = Number(height);
-    if (isNaN(w) || isNaN(h) || w <= 0 || h <= 0) return "";
-
-    var ratio = w / h;
-    if (Math.abs(ratio - 16 / 9) < 0.02) return "16:9";
-    if (Math.abs(ratio - 16 / 10) < 0.02) return "16:10";
-    if (Math.abs(ratio - 4 / 3) < 0.02) return "4:3";
-    if (Math.abs(ratio - 5 / 4) < 0.02) return "5:4";
-    if (Math.abs(ratio - 21 / 9) < 0.05 || Math.abs(ratio - 64 / 27) < 0.05) return "21:9";
-    if (Math.abs(ratio - 32 / 9) < 0.05) return "32:9";
-
-    var d = gcd(w, h);
-    var rw = w / d;
-    var rh = h / d;
-    if (rw < 50 && rh < 50) return rw + ":" + rh;
-    return (Math.round(ratio * 10) / 10) + ":1";
-}
-
-function availableResolutions(monitor) {
-    if (!monitor || !Array.isArray(monitor.availableModes) || monitor.availableModes.length === 0) {
-        return [];
-    }
-
-    var currentW = Number(monitor.width);
-    var currentH = Number(monitor.height);
-
-    var map = {};
-    for (var i = 0; i < monitor.availableModes.length; i++) {
-        var rawMode = monitor.availableModes[i];
-        var parsed = parseMode(rawMode);
-        if (!parsed) continue;
-
-        var key = parsed.width + "x" + parsed.height;
-        if (!map[key]) {
-            var isCurrent = (parsed.width === currentW && parsed.height === currentH) ||
-                            (parsed.width === currentH && parsed.height === currentW);
-            map[key] = {
-                width: parsed.width,
-                height: parsed.height,
-                label: parsed.width + " × " + parsed.height,
-                aspect: aspectRatio(parsed.width, parsed.height),
-                pixelCount: parsed.width * parsed.height,
-                isCurrent: isCurrent,
-                refreshRates: [],
-                modes: []
-            };
-        }
-
-        var rateExists = false;
-        for (var r = 0; r < map[key].refreshRates.length; r++) {
-            if (Math.abs(map[key].refreshRates[r] - parsed.refreshRate) < 0.01) {
-                rateExists = true
-                break;
-            }
-        }
-        if (!rateExists) {
-            map[key].refreshRates.push(parsed.refreshRate);
-        }
-        map[key].modes.push(rawMode);
-    }
-
-    var list = [];
-    for (var k in map) {
-        if (map.hasOwnProperty(k)) {
-            map[k].refreshRates.sort(function(a, b) { return b - a; });
-            list.push(map[k]);
-        }
-    }
-
-    list.sort(function(a, b) {
-        if (b.pixelCount !== a.pixelCount) return b.pixelCount - a.pixelCount;
-        return b.width - a.width;
-    });
-
-    return list;
-}
-
-function modesForResolution(monitor, width, height) {
-    if (!monitor || !Array.isArray(monitor.availableModes)) return [];
-    var targetW = Number(width);
-    var targetH = Number(height);
-    if (isNaN(targetW) || isNaN(targetH)) return [];
-
-    var matches = [];
-    for (var i = 0; i < monitor.availableModes.length; i++) {
-        var parsed = parseMode(monitor.availableModes[i]);
-        if (!parsed) continue;
-
-        if ((parsed.width === targetW && parsed.height === targetH) ||
-            (parsed.width === targetH && parsed.height === targetW)) {
-            matches.push({
-                raw: monitor.availableModes[i],
-                normalized: normalizeMode(monitor.availableModes[i]),
-                parsed: parsed
-            });
-        }
-    }
-
-    matches.sort(function(a, b) {
-        return b.parsed.refreshRate - a.parsed.refreshRate;
-    });
-
-    return matches;
-}
-
-function highestModeForResolution(monitor, width, height) {
-    if (!monitor) return "";
-    var matches = modesForResolution(monitor, width, height);
-    if (matches.length === 0) return currentMode(monitor);
-    return matches[0].normalized;
-}
-
-function lowestModeForResolution(monitor, width, height) {
-    if (!monitor) return "";
-    var matches = modesForResolution(monitor, width, height);
-    if (matches.length === 0) return currentMode(monitor);
-
-    var smoothModes = [];
-    for (var i = 0; i < matches.length; i++) {
-        if (matches[i].parsed.refreshRate >= 59.0) {
-            smoothModes.push(matches[i]);
-        }
-    }
-
-    var candidates = (smoothModes.length > 0) ? smoothModes : matches;
-    var best = candidates[0];
-    for (var j = 1; j < candidates.length; j++) {
-        if (candidates[j].parsed.refreshRate < best.parsed.refreshRate) {
-            best = candidates[j];
-        }
-    }
-
-    return best.normalized;
-}
+const {
+    normalizeMode,
+    parseMode,
+    formatRefreshRate,
+    formatChipRate,
+    modeLabel,
+    modesEquivalent,
+    currentMode,
+    modeExists,
+    modesForCurrentResolution,
+    modeMatchesCurrentResolution,
+    highestMode,
+    lowestMode,
+    aspectRatio,
+    availableResolutions,
+    modesForResolution,
+    highestModeForResolution,
+    lowestModeForResolution,
+    autoDetectMonitor
+} = DisplayModel;
 
 // -------------------------------------------------------------
 // Tests
@@ -579,6 +298,494 @@ console.log("==> Running DisplayController logic tests...");
     assert.ok(fhd.refreshRates.includes(59.94));
 
     console.log("  ✓ Test 8: Unrounded refresh rates, 59.94Hz vs 60.00Hz separation, and sorting passed");
+}
+
+// Test 9: DisplayModel.js metadata, scaling, resolution presets, and layout geometry
+{
+    const DisplayModel = require("../DisplayModel.js");
+
+    // 1. Title & specs (including PPI calculation)
+    const laptop = {
+        name: "eDP-1",
+        make: "BOE",
+        model: "0x0B38",
+        width: 2560,
+        height: 1600,
+        refreshRate: 165.002,
+        scale: 2,
+        transform: 0,
+        x: 0,
+        y: 0,
+        physicalWidth: 340,
+        physicalHeight: 210
+    };
+    const external = {
+        name: "HDMI-A-5",
+        make: "Acer Technologies",
+        model: "VG252Q",
+        width: 1920,
+        height: 1080,
+        refreshRate: 165.003,
+        scale: 1.25,
+        transform: 0,
+        x: -1536,
+        y: 0,
+        physicalWidth: 540,
+        physicalHeight: 300,
+        availableModes: [
+            "1920x1080@60.00Hz",
+            "3840x2160@59.94Hz",
+            "1920x1080@165.00Hz",
+            "1280x720@60.00Hz"
+        ]
+    };
+
+    assert.strictEqual(DisplayModel.displayTitle(laptop, "Built-in Display"), "Built-in Display");
+    assert.strictEqual(DisplayModel.displayTitle(external, "Built-in Display"), "VG252Q");
+    assert.strictEqual(DisplayModel.displaySpecs(external), "1920×1080 · 165 Hz · 91 ppi");
+    assert.strictEqual(DisplayModel.displaySpecs(laptop), "2560×1600 · 165 Hz · 192 ppi");
+
+    // 2. Scaling normalization and matching
+    const presets = ["1", "1.25", "1.6", "2", "3", "4"];
+    const fhdScales = DisplayModel.availableScales(presets, 1920, 1080);
+    assert.ok(fhdScales.includes("1"));
+    assert.ok(fhdScales.includes("1.25"));
+    assert.strictEqual(DisplayModel.matchingScaleIndex(fhdScales, 1.25, 1920, 1080), fhdScales.indexOf("1.25"));
+
+    const edpScales = DisplayModel.availableScales(presets, 2560, 1600);
+    assert.strictEqual(DisplayModel.matchingScaleIndex(edpScales, 2, 2560, 1600), edpScales.indexOf("2"));
+
+    // 3. Resolution options & labels
+    const resOpts = DisplayModel.resolutionOptions(external.availableModes, 1920, 1080);
+    assert.deepStrictEqual(resOpts, ["1920x1080", "3840x2160"]);
+    assert.strictEqual(DisplayModel.resolutionLabel("1920x1080"), "1080p");
+    assert.strictEqual(DisplayModel.resolutionLabel("3840x2160"), "4K");
+
+    // 4. Layout logicalRect (including rotated) & snapping
+    const rects = [DisplayModel.logicalRect(external), DisplayModel.logicalRect(laptop)];
+    assert.deepStrictEqual(rects, [
+        { name: "HDMI-A-5", x: -1536, y: 0, w: 1536, h: 864 },
+        { name: "eDP-1", x: 0, y: 0, w: 1280, h: 800 }
+    ]);
+
+    const rotated = DisplayModel.logicalRect({ name: "DP-1", width: 1920, height: 1080, scale: 1, transform: 1, x: 0, y: 0 });
+    assert.deepStrictEqual(rotated, { name: "DP-1", x: 0, y: 0, w: 1080, h: 1920 });
+
+    const placedRight = DisplayModel.placeDisplay(rects, "HDMI-A-5", "right");
+    assert.strictEqual(placedRight[1].x, 0);
+    assert.strictEqual(placedRight[0].x, 1280);
+    assert.strictEqual(DisplayModel.sameLayout(rects, DisplayModel.normalizeLayout(rects)), false);
+
+    console.log("  ✓ Test 9: DisplayModel.js metadata, scaling, resolution presets, and layout geometry passed");
+}
+
+// Test 10: ProfileModel.js identity matching, weak serials, and migration
+{
+    const ProfileModel = require("../ProfileModel.js");
+
+    // 1. Weak vs strong serials
+    assert.strictEqual(ProfileModel.isWeakSerial(""), true);
+    assert.strictEqual(ProfileModel.isWeakSerial("0"), true);
+    assert.strictEqual(ProfileModel.isWeakSerial("0x00000000"), true);
+    assert.strictEqual(ProfileModel.isWeakSerial("0x00000003"), true);
+    assert.strictEqual(ProfileModel.isWeakSerial("16843009"), true); // 0x01010101
+    assert.strictEqual(ProfileModel.isWeakSerial("Unknown"), true);
+    assert.strictEqual(ProfileModel.isWeakSerial("TH6EE0078556"), false);
+    assert.strictEqual(ProfileModel.isWeakSerial("H4ZT500123"), false);
+
+    // 2. Port swap: strong serial follows across DP-3 -> DP-5
+    const acerSaved = ProfileModel.normalizeEntry({
+        id: "Acer Technologies VG252Q TH6EE0078556",
+        name: "DP-3",
+        make: "Acer Technologies",
+        model: "VG252Q",
+        serial: "TH6EE0078556",
+        acMode: "1920x1080@165",
+        batteryMode: "1920x1080@60"
+    });
+    const acerLiveDock = {
+        name: "DP-5",
+        make: "Acer Technologies",
+        model: "VG252Q",
+        serial: "TH6EE0078556"
+    };
+    const swapRes = ProfileModel.matchMonitors([acerSaved], [acerLiveDock]);
+    assert.strictEqual(swapRes.changed, true);
+    assert.strictEqual(swapRes.entries[0].name, "DP-5");
+    assert.strictEqual(swapRes.byId[acerSaved.id], acerLiveDock);
+    assert.strictEqual(swapRes.unmatched.length, 0);
+
+    // 3. No hijack: Dell plugged into DP-3 must NOT inherit Acer's profile
+    const dellLive = {
+        name: "DP-3",
+        make: "Dell Inc.",
+        model: "DELL U2723QE",
+        serial: "DL998877"
+    };
+    const noHijackRes = ProfileModel.matchMonitors([acerSaved], [dellLive]);
+    assert.strictEqual(noHijackRes.changed, false);
+    assert.strictEqual(noHijackRes.entries[0].name, "DP-3");
+    assert.strictEqual(noHijackRes.byId[acerSaved.id], undefined);
+    assert.strictEqual(noHijackRes.unmatched.length, 1);
+    assert.strictEqual(noHijackRes.unmatched[0], dellLive);
+
+    // 4. Legacy v0.5 migration fills identity and assigns id
+    const legacyEntry = ProfileModel.normalizeEntry({
+        name: "eDP-1",
+        enabled: true,
+        acMode: "2560x1600@165",
+        batteryMode: "2560x1600@60"
+    });
+    const boeLive = {
+        name: "eDP-1",
+        make: "BOE",
+        model: "0x0B38",
+        serial: "0x00000003"
+    };
+    const migRes = ProfileModel.matchMonitors([legacyEntry], [boeLive]);
+    assert.strictEqual(migRes.changed, true);
+    assert.strictEqual(migRes.entries[0].id, "BOE 0x0B38 0x00000003");
+    assert.strictEqual(migRes.entries[0].make, "BOE");
+    assert.strictEqual(migRes.entries[0].model, "0x0B38");
+    assert.strictEqual(migRes.entries[0].serial, "0x00000003");
+    assert.strictEqual(migRes.byId["BOE 0x0B38 0x00000003"], boeLive);
+
+    // 5. Weak serial unique: BOE with changed weak serial and connector still matches uniquely
+    const boeMoved = {
+        name: "eDP-2",
+        make: "BOE",
+        model: "0x0B38",
+        serial: "0x00000004"
+    };
+    const weakRes = ProfileModel.matchMonitors(migRes.entries, [boeMoved]);
+    assert.strictEqual(weakRes.changed, true);
+    assert.strictEqual(weakRes.entries[0].name, "eDP-2");
+    assert.strictEqual(weakRes.entries[0].serial, "0x00000003"); // Weak serial does not churn
+    assert.strictEqual(weakRes.byId["BOE 0x0B38 0x00000003"], boeMoved);
+
+    // 6. Identical twins (same make+model, weak serial) resolve via connector tie-breaker without cross-assign
+    const twinA = ProfileModel.normalizeEntry({
+        id: "Dell P2422H 0x00000001",
+        name: "DP-1",
+        make: "Dell",
+        model: "P2422H",
+        serial: "0x00000001",
+        acMode: "1920x1080@75",
+        batteryMode: "1920x1080@60"
+    });
+    const twinB = ProfileModel.normalizeEntry({
+        id: "Dell P2422H 0x00000001 #2",
+        name: "DP-2",
+        make: "Dell",
+        model: "P2422H",
+        serial: "0x00000001",
+        acMode: "1920x1080@60",
+        batteryMode: "1920x1080@60"
+    });
+    const liveTwinBOnDp2 = { name: "DP-2", make: "Dell", model: "P2422H", serial: "0x00000001" };
+    const liveTwinUnknownOnDp4 = { name: "DP-4", make: "Dell", model: "P2422H", serial: "0x00000001" };
+    const twinRes = ProfileModel.matchMonitors([twinA, twinB], [liveTwinBOnDp2]);
+    assert.strictEqual(twinRes.byId[twinB.id], liveTwinBOnDp2);
+    assert.strictEqual(twinRes.byId[twinA.id], undefined);
+
+    const twinAmbiguous = ProfileModel.matchMonitors([twinA, twinB], [liveTwinUnknownOnDp4]);
+    assert.strictEqual(twinAmbiguous.byId[twinA.id], undefined);
+    assert.strictEqual(twinAmbiguous.byId[twinB.id], undefined);
+    assert.strictEqual(twinAmbiguous.unmatched.length, 1);
+
+    // 7. ensureIds deduplication
+    const dupes = ProfileModel.ensureIds([
+        ProfileModel.normalizeEntry({ name: "DP-1", make: "Dell", model: "U2723QE", serial: "0" }),
+        ProfileModel.normalizeEntry({ name: "DP-2", make: "Dell", model: "U2723QE", serial: "0" })
+    ]);
+    assert.strictEqual(dupes.entries[0].id, "Dell U2723QE 0");
+    assert.strictEqual(dupes.entries[1].id, "Dell U2723QE 0 #2");
+
+    console.log("  ✓ Test 10: ProfileModel.js identity matching, weak serials, twins, and migration passed");
+}
+
+// Test 11: ProfileModel.js power tiers, VRR targets, manual overrides, and Lua builder
+{
+    const ProfileModel = require("../ProfileModel.js");
+
+    // 1. Power tier & hysteresis
+    assert.strictEqual(ProfileModel.resolvePowerTier(false, 10, 30, "lowBattery"), "ac");
+    assert.strictEqual(ProfileModel.resolvePowerTier(true, -1, 30, "battery"), "battery");
+    assert.strictEqual(ProfileModel.resolvePowerTier(true, 10, 0, "battery"), "battery");
+    assert.strictEqual(ProfileModel.resolvePowerTier(true, 31, 30, "battery"), "battery");
+    assert.strictEqual(ProfileModel.resolvePowerTier(true, 30, 30, "battery"), "lowBattery");
+    assert.strictEqual(ProfileModel.resolvePowerTier(true, 31, 30, "lowBattery"), "lowBattery");
+    assert.strictEqual(ProfileModel.resolvePowerTier(true, 32, 30, "lowBattery"), "lowBattery");
+    assert.strictEqual(ProfileModel.resolvePowerTier(true, 33, 30, "lowBattery"), "battery");
+
+    // 2. Targets & lowBattery fallback
+    const monWithLow = ProfileModel.normalizeEntry({
+        id: "edp",
+        name: "eDP-1",
+        acMode: "2560x1600@165",
+        batteryMode: "2560x1600@120",
+        lowBatteryMode: "2560x1600@60",
+        acVrr: 2,
+        batteryVrr: 0,
+        lowBatteryVrr: null
+    });
+    const monNoLow = ProfileModel.normalizeEntry({
+        id: "hdmi",
+        name: "HDMI-A-5",
+        acMode: "1920x1080@165",
+        batteryMode: "1920x1080@60"
+    });
+
+    assert.deepStrictEqual(ProfileModel.targetForTier(monWithLow, "ac"), { mode: "2560x1600@165", vrr: 2 });
+    assert.deepStrictEqual(ProfileModel.targetForTier(monWithLow, "lowBattery"), { mode: "2560x1600@60", vrr: 0 });
+    assert.deepStrictEqual(ProfileModel.targetForTier(monNoLow, "lowBattery"), { mode: "1920x1080@60", vrr: null });
+
+    // 3. Manual override effectiveTarget & survival rules
+    const override = { mode: "2560x1600@165", tier: "battery" };
+    assert.deepStrictEqual(
+        ProfileModel.effectiveTarget(monWithLow, "battery", override),
+        { mode: "2560x1600@165", vrr: 0, overridden: true }
+    );
+    assert.deepStrictEqual(
+        ProfileModel.effectiveTarget(monWithLow, "lowBattery", override),
+        { mode: "2560x1600@60", vrr: 0, overridden: false }
+    );
+
+    assert.strictEqual(ProfileModel.overrideSurvivesTierChange(monWithLow, "ac", "battery"), false);
+    assert.strictEqual(ProfileModel.overrideSurvivesTierChange(monWithLow, "battery", "ac"), false);
+    assert.strictEqual(ProfileModel.overrideSurvivesTierChange(monWithLow, "battery", "lowBattery"), false);
+    assert.strictEqual(ProfileModel.overrideSurvivesTierChange(monNoLow, "battery", "lowBattery"), true);
+
+    // 4. Lua builder
+    assert.strictEqual(
+        ProfileModel.buildMonitorLua("eDP-1", "2560x1600@165", null),
+        'hl.monitor({ output = "eDP-1", mode = "2560x1600@165" })'
+    );
+    assert.strictEqual(
+        ProfileModel.buildMonitorLua("eDP-1", "2560x1600@165", 2),
+        'hl.monitor({ output = "eDP-1", mode = "2560x1600@165", vrr = 2 })'
+    );
+    assert.strictEqual(
+        ProfileModel.buildMonitorLua('DP-"1', "1920x1080@60", 99),
+        'hl.monitor({ output = "DP-\\"1", mode = "1920x1080@60" })'
+    );
+
+    console.log("  ✓ Test 11: ProfileModel.js power tiers, VRR targets, manual overrides, and Lua builder passed");
+}
+
+// Test 12: ProfileModel.js rate stepping, cycling, tier toggle, and switch report formatting
+{
+    const ProfileModel = require("../ProfileModel.js");
+
+    // 1. stepRate & cycleRate (unsorted input, fractional equivalence, clamp vs wrap)
+    const modes = ["2560x1600@165.00Hz", "2560x1600@60.00Hz", "2560x1600@120.00Hz", "2560x1600@165.002Hz"];
+    assert.strictEqual(ProfileModel.stepRate(modes, "2560x1600@60", 1, false), "2560x1600@120.00");
+    assert.strictEqual(ProfileModel.stepRate(modes, "2560x1600@120", 1, false), "2560x1600@165.00");
+    assert.strictEqual(ProfileModel.stepRate(modes, "2560x1600@165.002", 1, false), "2560x1600@165.00"); // clamped
+    assert.strictEqual(ProfileModel.stepRate(modes, "2560x1600@60", -1, false), "2560x1600@60.00");    // clamped
+    assert.strictEqual(ProfileModel.cycleRate(modes, "2560x1600@165.002"), "2560x1600@60.00");        // wrapped
+    assert.strictEqual(ProfileModel.stepRate(modes, "2560x1600@60", -1, true), "2560x1600@165.00");   // wrapped backwards
+    assert.strictEqual(ProfileModel.stepRate([], "2560x1600@60", 1, true), "");
+
+    // 2. toggleTierTargetMode
+    const entry = ProfileModel.normalizeEntry({
+        id: "edp",
+        name: "eDP-1",
+        acMode: "2560x1600@165",
+        batteryMode: "2560x1600@60"
+    });
+    assert.deepStrictEqual(
+        ProfileModel.toggleTierTargetMode(entry, "ac", null),
+        { action: "override", mode: "2560x1600@60" }
+    );
+    assert.deepStrictEqual(
+        ProfileModel.toggleTierTargetMode(entry, "battery", null),
+        { action: "override", mode: "2560x1600@165" }
+    );
+    assert.deepStrictEqual(
+        ProfileModel.toggleTierTargetMode(entry, "ac", { tier: "ac", mode: "2560x1600@60" }),
+        { action: "clear", mode: "2560x1600@165" }
+    );
+
+    // 3. formatSwitchReport & sanitizeFeedback
+    assert.strictEqual(
+        ProfileModel.formatSwitchReport("battery", [{ name: "eDP-1", mode: "2560x1600@60.00" }]),
+        "eDP-1 · 60 Hz (Battery)"
+    );
+    assert.strictEqual(
+        ProfileModel.formatSwitchReport("ac", [
+            { name: "eDP-1", mode: "2560x1600@165.002" },
+            { name: "HDMI-A-5", mode: "1920x1080@59.94" }
+        ]),
+        "eDP-1 · 165 Hz, HDMI-A-5 · 59.94 Hz (AC)"
+    );
+    assert.strictEqual(
+        ProfileModel.formatSwitchReport("lowBattery", [{ name: "eDP-1", mode: "2560x1600@48" }]),
+        "eDP-1 · 48 Hz (Low Battery)"
+    );
+    // Deduplicates repeated monitor names cleanly
+    assert.strictEqual(
+        ProfileModel.formatSwitchReport("ac", [
+            { name: "eDP-1", mode: "2560x1600@165" },
+            { name: "eDP-1", mode: "2560x1600@165" }
+        ]),
+        "eDP-1 · 165 Hz (AC)"
+    );
+    assert.strictEqual(ProfileModel.formatSwitchReport("ac", []), "");
+
+    // Compact OSD report formatting (fits Omarchy's 190px OSD card without truncation)
+    assert.strictEqual(
+        ProfileModel.formatOsdReport("ac", [{ name: "eDP-1", mode: "2560x1600@165.002" }]),
+        "165 Hz · AC"
+    );
+    assert.strictEqual(
+        ProfileModel.formatOsdReport("battery", [
+            { name: "eDP-1", mode: "2560x1600@60" },
+            { name: "HDMI-A-5", mode: "1920x1080@60" }
+        ]),
+        "60 Hz · Battery"
+    );
+    assert.strictEqual(
+        ProfileModel.formatOsdReport("ac", [
+            { name: "eDP-1", mode: "2560x1600@165" },
+            { name: "HDMI-A-5", mode: "1920x1080@60" }
+        ]),
+        "165/60 Hz · AC"
+    );
+    assert.strictEqual(
+        ProfileModel.formatOsdReport("lowBattery", [{ name: "eDP-1", mode: "2560x1600@48" }]),
+        "48 Hz · Low Bat"
+    );
+    assert.strictEqual(ProfileModel.tierIcon("ac"), "󰚥");
+    assert.strictEqual(ProfileModel.tierIcon("battery"), "󰂁");
+    assert.strictEqual(ProfileModel.tierIcon("lowBattery"), "󰂃");
+
+    assert.strictEqual(ProfileModel.sanitizeFeedback("osd"), "osd");
+    assert.strictEqual(ProfileModel.sanitizeFeedback("NOTIFICATION"), "notification");
+    assert.strictEqual(ProfileModel.sanitizeFeedback("invalid"), "off");
+    assert.strictEqual(ProfileModel.sanitizeFeedback(null), "off");
+
+    console.log("  ✓ Test 12: ProfileModel.js rate stepping, cycling, tier toggle, and feedback formatting passed");
+}
+
+
+
+// Test 13: DisplayModel modeExists, formatChipRate, modeLabel, autoDetectMonitor
+{
+    const mon = {
+        name: "HDMI-A-5",
+        width: 1920,
+        height: 1080,
+        refreshRate: 165.002,
+        focused: true,
+        availableModes: ["1920x1080@165.00Hz", "1920x1080@59.94Hz", "1920x1080@60.00Hz"]
+    };
+    assert.strictEqual(modeExists(mon, "1920x1080@165"), true);
+    assert.strictEqual(modeExists(mon, "1920x1080@59.94"), true);
+    assert.strictEqual(modeExists(mon, "1920x1080@144"), false);
+    assert.strictEqual(formatChipRate("1920x1080@165.002"), "165");
+    assert.strictEqual(formatChipRate("1920x1080@59.94"), "59.94");
+    assert.strictEqual(modeLabel("1920x1080@165.00Hz"), "1920×1080 · 165 Hz");
+    assert.strictEqual(modeLabel("1920x1080@59.94Hz"), "1920×1080 · 59.94 Hz");
+
+    const edp = { name: "eDP-1", width: 2560, height: 1600, refreshRate: 60, focused: false };
+    assert.strictEqual(autoDetectMonitor([mon, edp]), edp, "Should prefer internal display");
+    assert.strictEqual(autoDetectMonitor([{ name: "DP-1", focused: false }, mon]), mon, "Should prefer focused external display");
+    assert.strictEqual(autoDetectMonitor([]), null);
+
+    console.log("  ✓ Test 13: DisplayModel modeExists, formatChipRate, modeLabel, autoDetectMonitor passed");
+}
+
+// Test 14: ProfileModel.reconcileConfiguration (self-healing, alignment, skipEntryId, auto-detect)
+{
+    const liveEdp = {
+        name: "eDP-1",
+        make: "BOE",
+        model: "0x0B38",
+        serial: "0x00000003",
+        width: 2560,
+        height: 1600,
+        refreshRate: 165.0,
+        availableModes: [
+            "2560x1600@165.00Hz",
+            "2560x1600@60.00Hz",
+            "1920x1080@120.00Hz",
+            "1920x1080@60.00Hz"
+        ]
+    };
+    const liveExt = {
+        name: "DP-1",
+        make: "Acer",
+        model: "VG252Q",
+        serial: "TH6EE0078556",
+        width: 1920,
+        height: 1080,
+        refreshRate: 144.0,
+        availableModes: ["1920x1080@144.00Hz", "1920x1080@60.00Hz"]
+    };
+
+    // 1. Deferred before discovery completes
+    const pre = ProfileModel.reconcileConfiguration(
+        { lowBatteryThreshold: 25, monitors: [{ name: "eDP-1", acMode: "bad", batteryMode: "bad" }] },
+        [],
+        DisplayModel,
+        { hasDiscoveredMonitors: false }
+    );
+    assert.strictEqual(pre.threshold, 25);
+    assert.strictEqual(pre.needsPersist, false);
+    assert.strictEqual(pre.entries.length, 1);
+
+    // 2. Self-heals invalid AC mode, aligns mismatched Battery/LowBattery resolution, auto-detects DP-1
+    const healed = ProfileModel.reconcileConfiguration(
+        {
+            lowBatteryThreshold: 20,
+            monitors: [{
+                id: "BOE 0x0B38 0x00000003",
+                name: "eDP-1",
+                make: "BOE",
+                model: "0x0B38",
+                serial: "0x00000003",
+                acMode: "9999x9999@60",
+                batteryMode: "1920x1080@60",
+                lowBatteryMode: "1920x1080@120"
+            }]
+        },
+        [liveEdp, liveExt],
+        DisplayModel,
+        { hasDiscoveredMonitors: true }
+    );
+    assert.strictEqual(healed.needsPersist, true);
+    assert.strictEqual(healed.entries.length, 2);
+    assert.strictEqual(healed.entries[0].acMode, "2560x1600@165");
+    assert.strictEqual(healed.entries[0].batteryMode, "2560x1600@60");
+    assert.strictEqual(healed.entries[0].lowBatteryMode, "2560x1600@60");
+    assert.strictEqual(healed.entries[1].name, "DP-1");
+    assert.strictEqual(healed.entries[1].acMode, "1920x1080@144");
+    assert.strictEqual(healed.entries[1].batteryMode, "1920x1080@60");
+    assert.ok(healed.changes.length >= 3);
+
+    // 3. skipEntryId preserves entry untouched during revert confirmation
+    const skipped = ProfileModel.reconcileConfiguration(
+        {
+            monitors: [{
+                id: "BOE 0x0B38 0x00000003",
+                name: "eDP-1",
+                make: "BOE",
+                model: "0x0B38",
+                serial: "0x00000003",
+                acMode: "1920x1080@120",
+                batteryMode: "2560x1600@60"
+            }]
+        },
+        [liveEdp],
+        DisplayModel,
+        { hasDiscoveredMonitors: true, skipEntryId: "BOE 0x0B38 0x00000003" }
+    );
+    assert.strictEqual(skipped.needsPersist, false);
+    assert.strictEqual(skipped.entries[0].acMode, "1920x1080@120");
+    assert.strictEqual(skipped.entries[0].batteryMode, "2560x1600@60");
+
+    console.log("  ✓ Test 14: ProfileModel.reconcileConfiguration passed");
 }
 
 console.log("==> All tests passed successfully!");
