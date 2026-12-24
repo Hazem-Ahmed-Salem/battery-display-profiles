@@ -1,16 +1,18 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 
 import qs.Ui
 import qs.Commons
+import qs.Commons as Commons
 import "DisplayModel.js" as DisplayModel
 
 Column {
     id: root
 
     property bool active: false
-    property color fg: Color.foreground
+    property color fg: Commons.Color.foreground
     property color dimFg: Qt.darker(fg, 1.4)
-    property color selectedColor: Color.accent
+    property color selectedColor: Commons.Color.accent
     property string uiFontFamily: Style.font.family
 
     property var unconfiguredMonitors: []
@@ -59,8 +61,8 @@ Column {
                     anchors.fill: parent
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
-                    onEntered: root.hoveredItem("list", index)
-                    onClicked: root.monitorSelected(modelData)
+                    onEntered: root.hoveredItem("list", addMonRow.index)
+                    onClicked: root.monitorSelected(addMonRow.modelData)
                 }
 
                 Item {
@@ -75,7 +77,7 @@ Column {
                     Text {
                         id: addMonIcon
                         textFormat: Text.PlainText
-                        text: DisplayModel.isBuiltInName(modelData.name) ? "󰌢" : "󰍹"
+                        text: DisplayModel.isBuiltInName(addMonRow.modelData.name) ? "󰌢" : "󰍹"
                         color: root.fg
                         font.family: root.uiFontFamily
                         font.pixelSize: Style.font.icon
@@ -95,7 +97,7 @@ Column {
                         Text {
                             width: parent.width
                             textFormat: Text.PlainText
-                            text: modelData.name + (modelData.description ? (" · " + modelData.description) : "")
+                            text: addMonRow.modelData.name + (addMonRow.modelData.description ? (" · " + addMonRow.modelData.description) : "")
                             color: root.fg
                             font.family: root.uiFontFamily
                             font.pixelSize: Style.font.body
@@ -106,7 +108,7 @@ Column {
                         Text {
                             width: parent.width
                             textFormat: Text.PlainText
-                            text: modelData.width + "×" + modelData.height + " · " + DisplayModel.formatRefreshRate(modelData.refreshRate)
+                            text: addMonRow.modelData.width + "×" + addMonRow.modelData.height + " · " + DisplayModel.formatRefreshRate(addMonRow.modelData.refreshRate)
                             color: root.dimFg
                             font.family: root.uiFontFamily
                             font.pixelSize: Style.font.caption

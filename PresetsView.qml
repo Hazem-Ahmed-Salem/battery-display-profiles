@@ -1,7 +1,9 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 
 import qs.Ui
 import qs.Commons
+import qs.Commons as Commons
 import "PresetModel.js" as PresetModel
 import "ProfileModel.js" as ProfileModel
 
@@ -9,10 +11,10 @@ Column {
     id: root
 
     property bool active: false
-    property color fg: Color.foreground
+    property color fg: Commons.Color.foreground
     property color dimFg: Qt.darker(fg, 1.4)
-    property color accentColor: Color.accent
-    property color selectedColor: Color.accent
+    property color accentColor: Commons.Color.accent
+    property color selectedColor: Commons.Color.accent
     property string uiFontFamily: Style.font.family
 
     property var presetsList: []
@@ -170,10 +172,10 @@ Column {
                     anchors.fill: parent
                     hoverEnabled: true
                     cursorShape: savedPresetRow.exactMatch ? Qt.PointingHandCursor : Qt.ArrowCursor
-                    onEntered: root.hoveredItem("list", index)
+                    onEntered: root.hoveredItem("list", savedPresetRow.index)
                     onClicked: {
                         if (savedPresetRow.exactMatch && !root.presetBusy) {
-                            root.applyRequested(modelData.name)
+                            root.applyRequested(savedPresetRow.modelData.name)
                         }
                     }
                 }
@@ -202,7 +204,7 @@ Column {
                             Text {
                                 width: parent.width
                                 textFormat: Text.PlainText
-                                text: modelData.name
+                                text: savedPresetRow.modelData.name
                                 color: savedPresetRow.isActivePreset ? root.selectedColor : root.fg
                                 font.family: root.uiFontFamily
                                 font.pixelSize: Style.font.body
@@ -213,7 +215,7 @@ Column {
                             Text {
                                 width: parent.width
                                 textFormat: Text.PlainText
-                                text: PresetModel.describePreset(modelData) +
+                                text: PresetModel.describePreset(savedPresetRow.modelData) +
                                     (savedPresetRow.exactMatch ? "" : " · Not connected")
                                 color: root.dimFg
                                 font.family: root.uiFontFamily
@@ -231,18 +233,18 @@ Column {
                             Text {
                                 textFormat: Text.PlainText
                                 text: "Auto"
-                                color: modelData.autoApply ? root.selectedColor : root.dimFg
+                                color: savedPresetRow.modelData.autoApply ? root.selectedColor : root.dimFg
                                 font.family: root.uiFontFamily
                                 font.pixelSize: Style.font.caption
                                 anchors.verticalCenter: parent.verticalCenter
                             }
 
                             ToggleSwitch {
-                                checked: modelData.autoApply === true
+                                checked: savedPresetRow.modelData.autoApply === true
                                 trackHeight: Math.round(Style.font.caption * 1.25)
                                 foreground: root.fg
                                 anchors.verticalCenter: parent.verticalCenter
-                                onToggled: root.autoApplyToggled(modelData.name, !modelData.autoApply)
+                                onToggled: root.autoApplyToggled(savedPresetRow.modelData.name, !savedPresetRow.modelData.autoApply)
                             }
                         }
                     }
@@ -262,20 +264,20 @@ Column {
                             horizontalPadding: Style.space(10)
                             verticalPadding: Style.space(4)
                             bordered: true
-                            onClicked: root.applyRequested(modelData.name)
+                            onClicked: root.applyRequested(savedPresetRow.modelData.name)
                         }
 
                         Button {
                             text: "Delete"
                             iconText: "󰆴"
-                            foreground: Color.urgent
-                            accent: Color.urgent
+                            foreground: Commons.Color.urgent
+                            accent: Commons.Color.urgent
                             fontFamily: root.uiFontFamily
                             fontSize: Style.font.caption
                             horizontalPadding: Style.space(10)
                             verticalPadding: Style.space(4)
                             bordered: true
-                            onClicked: root.deleteRequested(modelData.name)
+                            onClicked: root.deleteRequested(savedPresetRow.modelData.name)
                         }
                     }
                 }

@@ -43,7 +43,15 @@ elif command -v qmllint >/dev/null 2>&1; then
 fi
 
 if [[ -n "$QMLLINT_BIN" ]]; then
-  "$QMLLINT_BIN" --bare "$PLUGIN_DIR"/*.qml 2>/dev/null || "$QMLLINT_BIN" "$PLUGIN_DIR"/*.qml
+  QS_IMPORT_ROOT="$(mktemp -d)"
+  trap 'rm -rf "$QS_IMPORT_ROOT"' EXIT
+  OMARCHY_SHELL_DIR="${OMARCHY_PATH:-/usr/share/omarchy}/shell"
+  if [[ -d "$OMARCHY_SHELL_DIR" ]]; then
+    ln -s "$OMARCHY_SHELL_DIR" "$QS_IMPORT_ROOT/qs"
+    "$QMLLINT_BIN" -I "$QS_IMPORT_ROOT" "$PLUGIN_DIR"/*.qml
+  else
+    "$QMLLINT_BIN" --bare "$PLUGIN_DIR"/*.qml 2>/dev/null || "$QMLLINT_BIN" "$PLUGIN_DIR"/*.qml
+  fi
   echo "  ✓ qmllint passed"
 else
   echo "  ⚠ qmllint not installed, skipping QML linting"

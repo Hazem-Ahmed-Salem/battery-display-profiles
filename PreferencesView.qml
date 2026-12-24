@@ -1,15 +1,17 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 
 import qs.Ui
 import qs.Commons
+import qs.Commons as Commons
 
 Column {
     id: root
 
     property bool active: false
-    property color fg: Color.foreground
+    property color fg: Commons.Color.foreground
     property color dimFg: Qt.darker(fg, 1.4)
-    property color accentColor: Color.accent
+    property color accentColor: Commons.Color.accent
     property string uiFontFamily: Style.font.family
 
     property bool showHzBadge: false
@@ -186,6 +188,7 @@ Column {
     }
 
     Grid {
+        id: feedbackGrid
         width: parent.width
         columns: 3
         spacing: Style.spacing.xs
@@ -199,7 +202,7 @@ Column {
                 required property var modelData
                 required property int index
 
-                width: parent.cellWidth
+                width: feedbackGrid.cellWidth
                 text: modelData.label
                 selected: root.switchFeedback === modelData.value
                 foreground: root.fg

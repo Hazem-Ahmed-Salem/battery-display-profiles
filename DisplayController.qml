@@ -1,5 +1,4 @@
 import QtQuick
-import Quickshell
 import Quickshell.Io
 import "DisplayModel.js" as DisplayModel
 import "ProfileModel.js" as ProfileModel
@@ -83,7 +82,7 @@ Item {
 
     function findMonitor(name) {
         for (
-            var i = 0;
+            let i = 0;
             i < monitors.length;
             i++
         ) {
@@ -359,7 +358,7 @@ Item {
             parsed =
                 JSON.parse(data)
         } catch (error) {
-            var message =
+            let message =
                 "Failed to parse hyprctl monitor JSON: " +
                 error
 
@@ -380,7 +379,7 @@ Item {
         if (
             !Array.isArray(parsed)
         ) {
-            var message =
+            let message =
                 "Unexpected monitor data from hyprctl"
 
             console.warn(
@@ -409,11 +408,11 @@ Item {
         )
 
         for (
-            var i = 0;
+            let i = 0;
             i < parsed.length;
             i++
         ) {
-            var monitor =
+            let monitor =
                 parsed[i]
 
             console.log(
@@ -454,7 +453,7 @@ Item {
         if (
             pendingDiscoveryMonitors === null
         ) {
-            var error =
+            let error =
                 pendingDiscoveryError
 
             if (
@@ -473,8 +472,8 @@ Item {
                 ""
 
             if (pendingMonitorName !== "") {
-                var failedMonitor = pendingMonitorName
-                var failedMode = pendingMode
+                let failedMonitor = pendingMonitorName
+                let failedMode = pendingMode
                 pendingMonitorName = ""
                 pendingMode = ""
                 pendingVrr = null
@@ -638,7 +637,7 @@ Item {
         if (
             exitCode !== 0
         ) {
-            var error =
+            let error =
                 stderrCollector.text
 
             if (
@@ -674,10 +673,10 @@ Item {
                 completedOperation ===
                 "apply"
             ) {
-                var failedMonitor =
+                let failedMonitor =
                     pendingMonitorName
 
-                var failedMode =
+                let failedMode =
                     pendingMode
 
                 pendingMonitorName =

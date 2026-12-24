@@ -1,3 +1,4 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls
 
@@ -142,7 +143,7 @@ Panel {
     }
 
     readonly property var activeConfiguredMonitor: {
-        for (var i = 0; i < configuredMonitors.length; i++) {
+        for (let i = 0; i < configuredMonitors.length; i++) {
             if (configuredMonitors[i].id === activeMonitorId) {
                 return configuredMonitors[i]
             }
@@ -250,7 +251,7 @@ Panel {
         var list = displayController.monitors || []
         if (pendingMirror !== "on") return list
         var internal = ""
-        for (var i = 0; i < list.length; i++) {
+        for (let i = 0; i < list.length; i++) {
             if (list[i] && DisplayModel.isBuiltInName(list[i].name)) {
                 internal = list[i].name
                 break
@@ -258,11 +259,11 @@ Panel {
         }
         if (!internal) return list
         var out = []
-        for (var j = 0; j < list.length; j++) {
-            var entry = list[j]
+        for (let j = 0; j < list.length; j++) {
+            let entry = list[j]
             if (entry && !DisplayModel.isBuiltInName(entry.name)) {
-                var copy = {}
-                for (var key in entry) copy[key] = entry[key]
+                let copy = {}
+                for (let key in entry) copy[key] = entry[key]
                 copy.mirrorOf = internal
                 entry = copy
             }
@@ -273,8 +274,8 @@ Panel {
 
     readonly property var layoutRects: {
         var list = []
-        for (var i = 0; i < layoutDisplays.length; i++) {
-            var display = layoutDisplays[i]
+        for (let i = 0; i < layoutDisplays.length; i++) {
+            let display = layoutDisplays[i]
             if (!display || !(display.width > 0)) continue
             if (display.mirrorOf && display.mirrorOf !== "none") continue
             list.push(DisplayModel.logicalRect(display))
@@ -286,8 +287,8 @@ Panel {
 
     readonly property var mirroredBy: {
         var map = {}
-        for (var i = 0; i < layoutDisplays.length; i++) {
-            var display = layoutDisplays[i]
+        for (let i = 0; i < layoutDisplays.length; i++) {
+            let display = layoutDisplays[i]
             if (!display || !display.mirrorOf || display.mirrorOf === "none") continue
             if (!map[display.mirrorOf]) map[display.mirrorOf] = []
             map[display.mirrorOf].push(display.name)
@@ -297,7 +298,7 @@ Panel {
 
     readonly property bool mirroredNow: {
         var list = displayController.monitors || []
-        for (var i = 0; i < list.length; i++) {
+        for (let i = 0; i < list.length; i++) {
             if (list[i] && list[i].mirrorOf && list[i].mirrorOf !== "none") return true
         }
         return false
@@ -309,7 +310,7 @@ Panel {
         var list = displayController.monitors || []
         var hasInternal = false
         var hasExternal = false
-        for (var i = 0; i < list.length; i++) {
+        for (let i = 0; i < list.length; i++) {
             if (!list[i]) continue
             if (DisplayModel.isBuiltInName(list[i].name)) hasInternal = true
             else hasExternal = true
@@ -323,7 +324,7 @@ Panel {
 
     readonly property int rotateMenuTransform: {
         var list = displayController.monitors || []
-        for (var i = 0; i < list.length; i++) {
+        for (let i = 0; i < list.length; i++) {
             if (list[i] && list[i].name === rotateMenuName) return Number(list[i].transform) || 0
         }
         return 0
@@ -368,7 +369,7 @@ Panel {
     readonly property var matchingPresets: {
         var out = []
         var list = root.presetsList || []
-        for (var i = 0; i < list.length; i++) {
+        for (let i = 0; i < list.length; i++) {
             if (PresetModel.resolvePreset(list[i], root.liveForPresets, ProfileModel.matchMonitors).exact) {
                 out.push(list[i])
             }
@@ -389,7 +390,7 @@ Panel {
     readonly property var barLiveMonitor: {
         var list = root.liveForPresets || []
         if (root.barScreenName !== "") {
-            for (var i = 0; i < list.length; i++) {
+            for (let i = 0; i < list.length; i++) {
                 if (list[i] && list[i].name === root.barScreenName) return list[i]
             }
         }
@@ -423,7 +424,7 @@ Panel {
         return PresetModel.neutralizeMarkup(base)
     }
 
-    ShellIpc {
+    Commons.ShellIpc {
         target: "hazem.battery.display"
 
         function open(): void { root.open() }
@@ -524,7 +525,7 @@ Panel {
         onRunningChanged: {
             if (running) return
             if (root.pendingTextSize >= 0) {
-                var next = root.pendingTextSize
+                let next = root.pendingTextSize
                 root.pendingTextSize = -1
                 root.setTextSize(next)
             } else if (root.textSizePreviewIndex >= 0 &&
@@ -548,7 +549,7 @@ Panel {
 
     function resolvePluginService() {
         if (root.bar && root.bar.shell && typeof root.bar.shell.serviceFor === "function") {
-            var svcObj = root.bar.shell.serviceFor(root.moduleName || "hazem.battery.display")
+            let svcObj = root.bar.shell.serviceFor(root.moduleName || "hazem.battery.display")
             if (svcObj && svcObj !== root.pluginService) {
                 root.pluginService = svcObj
             }
@@ -620,7 +621,7 @@ Panel {
 
     function monitorDisplayTitle(entryOrName) {
         if (entryOrName && typeof entryOrName === "object") {
-            var liveById = root.matchedLiveById[entryOrName.id]
+            let liveById = root.matchedLiveById[entryOrName.id]
             if (liveById) return DisplayModel.displayTitle(liveById, "Built-in Display")
             if (ProfileModel.hasIdentity(entryOrName)) {
                 return DisplayModel.displayTitle(entryOrName, "Built-in Display")
@@ -662,7 +663,7 @@ Panel {
         }
         if (currentView === "preferences") return "BAR BADGE, SHORTCUTS & FEEDBACK"
         if (currentView === "editMode") {
-            var tierMeta = editingProfileKey === "ac"
+            let tierMeta = editingProfileKey === "ac"
                 ? "WHEN ON POWER"
                 : (editingProfileKey === "lowBattery"
                     ? ("WHEN BATTERY ≤ " + root.lowBatteryThreshold + "%")
@@ -755,18 +756,18 @@ Panel {
         root.configuredMonitors = parsed
 
         if (parsed.length > 0) {
-            var found = false
-            for (var k = 0; k < parsed.length; k++) {
+            let found = false
+            for (let k = 0; k < parsed.length; k++) {
                 if (parsed[k].id === root.activeMonitorId) {
                     found = true
                     break
                 }
             }
             if (!found) {
-                var preferred = displayController.autoDetectMonitor()
-                var preferredId = ""
+                let preferred = displayController.autoDetectMonitor()
+                let preferredId = ""
                 if (preferred) {
-                    for (var m = 0; m < parsed.length; m++) {
+                    for (let m = 0; m < parsed.length; m++) {
                         if (byId[parsed[m].id] === preferred) {
                             preferredId = parsed[m].id
                             break
@@ -797,7 +798,7 @@ Panel {
     function persistSettings() {
         var entry = {}
         if (root.settings && typeof root.settings === "object") {
-            for (var key in root.settings) {
+            for (let key in root.settings) {
                 if (key !== "id" && key !== "monitors" && key !== "monitor" && key !== "acMode" && key !== "batteryMode" && key !== "lowBatteryThreshold") {
                     entry[key] = root.settings[key]
                 }
@@ -897,8 +898,8 @@ Panel {
     function updateConfiguredEntry(entryId, mutator) {
         var list = []
         var updated = false
-        for (var i = 0; i < root.configuredMonitors.length; i++) {
-            var copy = ProfileModel.cloneEntry(root.configuredMonitors[i])
+        for (let i = 0; i < root.configuredMonitors.length; i++) {
+            let copy = ProfileModel.cloneEntry(root.configuredMonitors[i])
             if (copy.id === entryId) {
                 mutator(copy)
                 updated = true
@@ -976,16 +977,16 @@ Panel {
         if (targetMon !== "" && targetMode !== "") {
             displayController.applyMode(targetMon, targetMode)
 
-            var parsed = displayController.parseMode(targetMode)
+            let parsed = displayController.parseMode(targetMode)
             if (parsed) {
-                var live = (targetId !== "" && root.matchedLiveById[targetId])
+                let live = (targetId !== "" && root.matchedLiveById[targetId])
                     ? root.matchedLiveById[targetId]
                     : displayController.findMonitor(targetMon)
                 if (live) {
-                    var oldAc = displayController.highestModeForResolution(live, parsed.width, parsed.height)
-                    var oldBat = displayController.lowestModeForResolution(live, parsed.width, parsed.height)
+                    let oldAc = displayController.highestModeForResolution(live, parsed.width, parsed.height)
+                    let oldBat = displayController.lowestModeForResolution(live, parsed.width, parsed.height)
 
-                    var updated = root.updateConfiguredEntry(targetId, function(copy) {
+                    let updated = root.updateConfiguredEntry(targetId, function(copy) {
                         copy.acMode = oldAc
                         copy.batteryMode = oldBat
                         if (copy.lowBatteryMode !== "") {
@@ -1021,7 +1022,7 @@ Panel {
     function removeActiveMonitor() {
         if (!root.activeConfiguredMonitor) return
         var list = []
-        for (var i = 0; i < root.configuredMonitors.length; i++) {
+        for (let i = 0; i < root.configuredMonitors.length; i++) {
             if (root.configuredMonitors[i].id !== root.activeMonitorId) {
                 list.push(root.configuredMonitors[i])
             }
@@ -1034,7 +1035,7 @@ Panel {
     function addDiscoveredMonitor(mon) {
         if (!mon || !mon.name) return
         var list = []
-        for (var i = 0; i < root.configuredMonitors.length; i++) {
+        for (let i = 0; i < root.configuredMonitors.length; i++) {
             list.push(ProfileModel.cloneEntry(root.configuredMonitors[i]))
         }
         var newEntry = ProfileModel.createEntryFromMonitor(
@@ -1097,8 +1098,8 @@ Panel {
     function nearestTextStop(px) {
         var best = 0
         var bestDist = 1e9
-        for (var i = 0; i < textSizeStops.length; i++) {
-            var d = Math.abs(textSizeStops[i] - px)
+        for (let i = 0; i < textSizeStops.length; i++) {
+            let d = Math.abs(textSizeStops[i] - px)
             if (d < bestDist) {
                 bestDist = d
                 best = i
@@ -1192,7 +1193,7 @@ Panel {
 
     function layoutCommand(rects) {
         var args = ["omarchy-hyprland-monitor-layout"]
-        for (var i = 0; i < rects.length; i++) {
+        for (let i = 0; i < rects.length; i++) {
             args.push(rects[i].name + "=" + rects[i].x + "x" + rects[i].y)
         }
         return args
@@ -1296,7 +1297,7 @@ Panel {
     function sectionFirstIndex(section) {
         if (section === "textsize") return -1
         if (section === "displays") {
-            for (var i = 0; i < configuredMonitors.length; i++) {
+            for (let i = 0; i < configuredMonitors.length; i++) {
                 if (configuredMonitors[i].id === activeMonitorId) return i
             }
             return 0
@@ -1308,7 +1309,7 @@ Panel {
     function landingSection() {
         var sections = mainSections
         var preferred = ["scale", "refresh", "textsize"]
-        for (var i = 0; i < preferred.length; i++) {
+        for (let i = 0; i < preferred.length; i++) {
             if (sections.indexOf(preferred[i]) >= 0) return preferred[i]
         }
         return sections.length > 0 ? sections[0] : ""
@@ -1326,7 +1327,7 @@ Panel {
         if (focusSection === "textsize") {
             selectedIndex = -1
         } else {
-            var count = sectionItemCount(focusSection)
+            let count = sectionItemCount(focusSection)
             if (selectedIndex < 0 || selectedIndex >= count) selectedIndex = 0
         }
     }
@@ -1399,11 +1400,11 @@ Panel {
                 selectedIndex = 0
                 return
             }
-            var prefOrder = ["badge", "shortcuts", "feedback"]
-            var pIdx = prefOrder.indexOf(focusSection)
+            let prefOrder = ["badge", "shortcuts", "feedback"]
+            let pIdx = prefOrder.indexOf(focusSection)
             if (pIdx < 0) pIdx = 0
             if (dy !== 0) {
-                var nextPref = Math.max(0, Math.min(prefOrder.length - 1, pIdx + dy))
+                let nextPref = Math.max(0, Math.min(prefOrder.length - 1, pIdx + dy))
                 focusSection = prefOrder[nextPref]
                 selectedIndex = focusSection === "feedback"
                     ? Math.max(0, root.feedbackOptions.map(function(o) { return o.value }).indexOf(root.switchFeedback))
@@ -1415,7 +1416,7 @@ Panel {
         }
 
         if (currentView !== "main") {
-            var total = subViewItemCount()
+            let total = subViewItemCount()
             if (total <= 0) return
             if (!cursorActive) {
                 cursorActive = true
@@ -1440,8 +1441,8 @@ Panel {
         }
 
         if (dy !== 0) {
-            var sIdx = sections.indexOf(focusSection)
-            var nextIdx = Math.max(0, Math.min(sections.length - 1, sIdx + dy))
+            let sIdx = sections.indexOf(focusSection)
+            let nextIdx = Math.max(0, Math.min(sections.length - 1, sIdx + dy))
             if (nextIdx !== sIdx) {
                 focusSection = sections[nextIdx]
                 selectedIndex = sectionFirstIndex(focusSection)
@@ -1455,15 +1456,15 @@ Panel {
                 return
             }
             if (focusSection === "displays") {
-                var countDisp = sectionItemCount("displays")
-                var nextDisp = Math.max(0, Math.min(countDisp - 1, selectedIndex + dx))
+                let countDisp = sectionItemCount("displays")
+                let nextDisp = Math.max(0, Math.min(countDisp - 1, selectedIndex + dx))
                 selectedIndex = nextDisp
                 if (nextDisp < configuredMonitors.length) {
                     root.activeMonitorId = configuredMonitors[nextDisp].id
                 }
                 return
             }
-            var count = sectionItemCount(focusSection)
+            let count = sectionItemCount(focusSection)
             if (count > 1) {
                 selectedIndex = Math.max(0, Math.min(count - 1, selectedIndex + dx))
             }
@@ -1502,7 +1503,7 @@ Panel {
 
         if (currentView === "presets") {
             if (selectedIndex >= 0 && selectedIndex < presetsList.length) {
-                var chosen = presetsList[selectedIndex]
+                let chosen = presetsList[selectedIndex]
                 if (root.isPresetExactMatch(chosen)) {
                     root.applyPresetFromUi(chosen.name)
                 }
@@ -1640,7 +1641,7 @@ Panel {
             id: keyCatcher
             property alias scrollArea: scrollArea
             property alias layoutMap: layoutMap
-            property alias presetsView: presetsView
+            property alias presetsView: presetsViewItem
             anchors.fill: parent
             implicitHeight: panelColumn.implicitHeight
 
@@ -1658,10 +1659,10 @@ Panel {
                     if (t === "n" || t === "N") {
                         presetsView.focusNameField()
                     } else if ((t === "a" || t === "A") && root.selectedIndex >= 0 && root.selectedIndex < root.presetsList.length) {
-                        var pAuto = root.presetsList[root.selectedIndex]
+                        let pAuto = root.presetsList[root.selectedIndex]
                         root.svc("setPresetAutoApply", pAuto.name, !pAuto.autoApply)
                     } else if ((t === "d" || t === "D") && root.selectedIndex >= 0 && root.selectedIndex < root.presetsList.length) {
-                        var pDel = root.presetsList[root.selectedIndex]
+                        let pDel = root.presetsList[root.selectedIndex]
                         root.svc("deletePreset", pDel.name)
                     }
                 }
@@ -1804,7 +1805,7 @@ Panel {
 
                                         PlainText {
                                             id: pickGlyph
-                                            text: root.displayGlyph(modelData.name)
+                                            text: root.displayGlyph(pickSlot.modelData.name)
                                             color: pickSlot.isSelected
                                                 ? root.accentColor
                                                 : (pickSlot.hot ? root.fg : Qt.darker(root.fg, pickSlot.isConn ? 1.55 : 2.1))
@@ -2635,9 +2636,9 @@ Panel {
                                         root.applyLayout(function() { return DisplayModel.dropDisplay(root.layoutRects, name, x, y, snap) })
                                     }
                                     onMonitorClicked: function(name) {
-                                        for (var c = 0; c < root.configuredMonitors.length; c++) {
-                                            var entry = root.configuredMonitors[c]
-                                            var live = root.matchedLiveById[entry.id]
+                                        for (let c = 0; c < root.configuredMonitors.length; c++) {
+                                            let entry = root.configuredMonitors[c]
+                                            let live = root.matchedLiveById[entry.id]
                                             if ((live && live.name === name) || entry.name === name) {
                                                 root.activeMonitorId = entry.id
                                                 break
@@ -2878,7 +2879,7 @@ Panel {
                      */
 
                     PresetsView {
-                        id: presetsView
+                        id: presetsViewItem
                         active: root.currentView === "presets"
                         fg: root.fg
                         dimFg: root.dimFg

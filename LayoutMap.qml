@@ -1,3 +1,4 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 
 import qs.Commons
@@ -28,7 +29,7 @@ Item {
         var bottom = -Infinity
         b.x = Infinity
         b.y = Infinity
-        for (var i = 0; i < rects.length; i++) {
+        for (let i = 0; i < rects.length; i++) {
             b.x = Math.min(b.x, rects[i].x)
             b.y = Math.min(b.y, rects[i].y)
             right = Math.max(right, rects[i].x + rects[i].w)
@@ -44,7 +45,7 @@ Item {
     readonly property int stackDepth: {
         var rects = map.shownRects || []
         var depth = 0
-        for (var i = 0; i < rects.length; i++) {
+        for (let i = 0; i < rects.length; i++) {
             depth = Math.max(depth, (map.mirroredBy[rects[i].name] || []).length)
         }
         return depth

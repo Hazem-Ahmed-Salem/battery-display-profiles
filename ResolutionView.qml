@@ -1,17 +1,19 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 
 import qs.Ui
 import qs.Commons
+import qs.Commons as Commons
 import "DisplayModel.js" as DisplayModel
 
 Column {
     id: root
 
     property bool active: false
-    property color fg: Color.foreground
+    property color fg: Commons.Color.foreground
     property color dimFg: Qt.darker(fg, 1.4)
-    property color accentColor: Color.accent
-    property color selectedColor: Color.accent
+    property color accentColor: Commons.Color.accent
+    property color selectedColor: Commons.Color.accent
     property string uiFontFamily: Style.font.family
 
     property var activeResolutions: []
@@ -61,8 +63,8 @@ Column {
                     anchors.fill: parent
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
-                    onEntered: root.hoveredItem("list", index)
-                    onClicked: root.resolutionSelected(modelData)
+                    onEntered: root.hoveredItem("list", resListRow.index)
+                    onClicked: root.resolutionSelected(resListRow.modelData)
                 }
 
                 Item {
@@ -77,8 +79,8 @@ Column {
                     Text {
                         id: resListGlyph
                         textFormat: Text.PlainText
-                        text: modelData.isCurrent ? "󰄬" : "󰍹"
-                        color: modelData.isCurrent ? root.selectedColor : root.dimFg
+                        text: resListRow.modelData.isCurrent ? "󰄬" : "󰍹"
+                        color: resListRow.modelData.isCurrent ? root.selectedColor : root.dimFg
                         font.family: root.uiFontFamily
                         font.pixelSize: Style.font.body
                         anchors.left: parent.left
@@ -99,8 +101,8 @@ Column {
 
                             Text {
                                 textFormat: Text.PlainText
-                                text: modelData.label
-                                color: modelData.isCurrent ? root.selectedColor : root.fg
+                                text: resListRow.modelData.label
+                                color: resListRow.modelData.isCurrent ? root.selectedColor : root.fg
                                 font.family: root.uiFontFamily
                                 font.pixelSize: Style.font.body
                                 font.bold: true
@@ -108,7 +110,7 @@ Column {
                             }
 
                             BorderSurface {
-                                visible: modelData.aspect !== ""
+                                visible: resListRow.modelData.aspect !== ""
                                 implicitHeight: listAspectText.implicitHeight + Style.space(4)
                                 implicitWidth: listAspectText.implicitWidth + Style.space(8)
                                 radius: Style.cornerRadius
@@ -120,7 +122,7 @@ Column {
                                     id: listAspectText
                                     anchors.centerIn: parent
                                     textFormat: Text.PlainText
-                                    text: modelData.aspect
+                                    text: resListRow.modelData.aspect
                                     color: root.dimFg
                                     font.family: root.uiFontFamily
                                     font.pixelSize: Style.font.caption
@@ -132,7 +134,7 @@ Column {
                         Text {
                             width: parent.width
                             textFormat: Text.PlainText
-                            text: modelData.refreshRates.map(function(r) { return DisplayModel.formatRefreshRate(r) }).join(", ")
+                            text: resListRow.modelData.refreshRates.map(function(r) { return DisplayModel.formatRefreshRate(r) }).join(", ")
                             color: root.dimFg
                             font.family: root.uiFontFamily
                             font.pixelSize: Style.font.caption
@@ -143,8 +145,8 @@ Column {
                     Text {
                         id: resListState
                         textFormat: Text.PlainText
-                        text: modelData.isCurrent ? "Active" : "Apply"
-                        color: modelData.isCurrent ? root.selectedColor : root.dimFg
+                        text: resListRow.modelData.isCurrent ? "Active" : "Apply"
+                        color: resListRow.modelData.isCurrent ? root.selectedColor : root.dimFg
                         font.family: root.uiFontFamily
                         font.pixelSize: Style.font.caption
                         font.bold: true

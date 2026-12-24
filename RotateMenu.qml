@@ -1,3 +1,4 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 
 import qs.Ui
@@ -53,13 +54,14 @@ Item {
                 ]
 
                 delegate: PopupMenuRow {
+                    id: rotateRow
                     required property var modelData
                     required property int index
 
                     text: modelData[1]
                     checked: root.currentTransform === modelData[0] / 90
                     highlighted: root.menuIndex === index
-                    HoverHandler { onHoveredChanged: if (hovered) root.hoveredIndexChanged(index) }
+                    HoverHandler { onHoveredChanged: if (hovered) root.hoveredIndexChanged(rotateRow.index) }
                     onTriggered: root.rotationSelected(root.monitorName, modelData[0])
                 }
             }

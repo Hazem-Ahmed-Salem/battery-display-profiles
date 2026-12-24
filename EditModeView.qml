@@ -1,7 +1,9 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 
 import qs.Ui
 import qs.Commons
+import qs.Commons as Commons
 import "DisplayModel.js" as DisplayModel
 import "ProfileModel.js" as ProfileModel
 
@@ -9,9 +11,9 @@ Column {
     id: root
 
     property bool active: false
-    property color fg: Color.foreground
+    property color fg: Commons.Color.foreground
     property color dimFg: Qt.darker(fg, 1.4)
-    property color selectedColor: Color.accent
+    property color selectedColor: Commons.Color.accent
     property string uiFontFamily: Style.font.family
 
     property string editingProfileKey: ""
@@ -92,8 +94,8 @@ Column {
                     anchors.fill: parent
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
-                    onEntered: root.hoveredItem("list", index)
-                    onClicked: root.modeSelected(String(modelData))
+                    onEntered: root.hoveredItem("list", modeRow.index)
+                    onClicked: root.modeSelected(String(modeRow.modelData))
                 }
 
                 Item {
@@ -108,7 +110,7 @@ Column {
                     Text {
                         id: modeRowGlyph
                         textFormat: Text.PlainText
-                        text: modeRow.isSaved ? "󰄬" : (modelData === "__LOW_OFF__" ? "󰅖" : "󰍹")
+                        text: modeRow.isSaved ? "󰄬" : (modeRow.modelData === "__LOW_OFF__" ? "󰅖" : "󰍹")
                         color: modeRow.isSaved ? root.selectedColor : root.dimFg
                         font.family: root.uiFontFamily
                         font.pixelSize: Style.font.body
@@ -119,7 +121,7 @@ Column {
                     Text {
                         id: modeRowText
                         textFormat: Text.PlainText
-                        text: modelData === "__LOW_OFF__" ? "Same as Battery (off)" : DisplayModel.modeLabel(String(modelData))
+                        text: modeRow.modelData === "__LOW_OFF__" ? "Same as Battery (off)" : DisplayModel.modeLabel(String(modeRow.modelData))
                         color: modeRow.isSaved ? root.selectedColor : root.fg
                         font.family: root.uiFontFamily
                         font.pixelSize: Style.font.body

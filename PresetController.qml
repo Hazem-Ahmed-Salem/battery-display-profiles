@@ -22,8 +22,8 @@ Item {
 
     function isMirrored(monitors) {
         var list = Array.isArray(monitors) ? monitors : []
-        for (var i = 0; i < list.length; i++) {
-            var m = list[i]
+        for (let i = 0; i < list.length; i++) {
+            let m = list[i]
             if (m && m.mirrorOf && m.mirrorOf !== "none") {
                 return true
             }
@@ -127,7 +127,7 @@ Item {
         }
 
         if (step.layout) {
-            var cmd = PresetModel.buildLayoutCommand(
+            let cmd = PresetModel.buildLayoutCommand(
                 root.activePreset,
                 root.displayController.monitors || [],
                 ProfileModel.matchMonitors
@@ -176,7 +176,7 @@ Item {
                     root.finish(false, "mirror toggle did not take effect")
                     return
                 }
-                var replan = PresetModel.planApply(
+                let replan = PresetModel.planApply(
                     root.activePreset,
                     monitors,
                     curMirrored,
@@ -197,7 +197,7 @@ Item {
             }
 
             if (root.phase === "verify") {
-                var matched = PresetModel.layoutMatches(
+                let matched = PresetModel.layoutMatches(
                     root.activePreset,
                     monitors,
                     curMirrored,
@@ -225,7 +225,7 @@ Item {
         onExited: function(exitCode) {
             if (!root.busy || root.phase !== "stepping") return
             if (exitCode !== 0) {
-                var err = stepStderr.text ? stepStderr.text.trim() : ""
+                let err = stepStderr.text ? stepStderr.text.trim() : ""
                 root.finish(false, err !== "" ? ("exit " + exitCode + ": " + err) : ("exit " + exitCode))
                 return
             }

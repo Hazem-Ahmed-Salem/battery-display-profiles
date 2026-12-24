@@ -1,5 +1,4 @@
 import QtQuick
-import Quickshell
 import Quickshell.Io
 
 Item {
@@ -20,8 +19,8 @@ Item {
         if (!entryId || !monitorName || !source) return false
         if (failedMonitors[entryId]) return false
 
-        for (var i = 0; i < queue.length; i++) {
-            var q = queue[i]
+        for (let i = 0; i < queue.length; i++) {
+            let q = queue[i]
             if (q.op === "read" && q.entryId === entryId && q.source === source) {
                 return true
             }
@@ -49,8 +48,8 @@ Item {
         if (isNaN(clamped)) return false
 
         var nextQueue = []
-        for (var i = 0; i < queue.length; i++) {
-            var q = queue[i]
+        for (let i = 0; i < queue.length; i++) {
+            let q = queue[i]
             if (q.op === "write" && q.entryId === entryId && q.source === source) {
                 continue
             }
@@ -135,7 +134,7 @@ Item {
             }
 
             if (exitCode !== 0) {
-                var err = String(stderrCollector.text || "").trim()
+                let err = String(stderrCollector.text || "").trim()
                 if (err === "") err = "omarchy-brightness-display exited with code " + exitCode
                 root.markFailed(job, err)
                 root.processNext()
@@ -143,8 +142,8 @@ Item {
             }
 
             if (job.op === "read") {
-                var rawOut = String(stdoutCollector.text || "").trim()
-                var val = parseInt(rawOut, 10)
+                let rawOut = String(stdoutCollector.text || "").trim()
+                let val = parseInt(rawOut, 10)
                 if (isNaN(val) || val < 0 || val > 100) {
                     root.markFailed(job, "Unexpected brightness output: " + rawOut)
                 } else {

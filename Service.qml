@@ -34,11 +34,11 @@ Item {
     property bool barShortcuts: true
 
     // Live monitor snapshot exposed for the bar Hz badge and preset matching
-    readonly property var liveMonitors: displayController.monitors
+    readonly property var liveMonitors: displayCtrl.monitors
     readonly property bool mirroredNow: {
-        var list = displayController.monitors || []
-        for (var i = 0; i < list.length; i++) {
-            var m = list[i]
+        var list = displayCtrl.monitors || []
+        for (let i = 0; i < list.length; i++) {
+            let m = list[i]
             if (m && m.mirrorOf && m.mirrorOf !== "none") return true
         }
         return false
@@ -69,7 +69,7 @@ Item {
     readonly property int screenCount: Quickshell.screens.length
     onScreenCountChanged: {
         console.log("[Battery Display Profiles] Screen count changed to:", screenCount)
-        displayController.discoverMonitors()
+        displayCtrl.discoverMonitors()
     }
 
     // Matched live hyprctl monitor objects keyed by entry.id
@@ -99,7 +99,7 @@ Item {
     signal presetFailed(string name, string reason)
 
     DisplayController {
-        id: displayController
+        id: displayCtrl
 
         onDiscoveryCompleted: function(monitors) {
             console.log(
@@ -121,7 +121,7 @@ Item {
                     root.autoApplyArmed = false
                     settleTimer.restart()
                 }
-            } else if (root.autoApplyArmed && !presetController.busy && !root.processingQueue && !displayController.busy) {
+            } else if (root.autoApplyArmed && !presetController.busy && !root.processingQueue && !displayCtrl.busy) {
                 root.autoApplyArmed = false
                 root.maybeAutoApplyPreset(monitors)
             }
@@ -146,8 +146,8 @@ Item {
             )
 
             if (root.pendingQueue.length > 0 && root.pendingQueue[0].monitorName === monitorName) {
-                var item = root.pendingQueue[0]
-                var nextState = Object.assign({}, root.appliedState)
+                let item = root.pendingQueue[0]
+                let nextState = Object.assign({}, root.appliedState)
                 nextState[item.entryId] = {
                     tier: item.tier,
                     mode: mode,
@@ -156,8 +156,8 @@ Item {
                 root.appliedState = nextState
                 root.pendingQueue.shift()
                 if (root.switchReport && item.tier === root.switchReport.tier && !item.manual) {
-                    var replaced = false
-                    for (var si = 0; si < root.switchReport.items.length; si++) {
+                    let replaced = false
+                    for (let si = 0; si < root.switchReport.items.length; si++) {
                         if (root.switchReport.items[si].name === monitorName) {
                             root.switchReport.items[si].mode = mode
                             replaced = true
@@ -209,7 +209,7 @@ Item {
 
     PresetController {
         id: presetController
-        displayController: displayController
+        displayController: displayCtrl
 
         onPresetApplied: function(name) {
             root.presetApplied(name)
@@ -243,7 +243,7 @@ Item {
         onTriggered: {
             root.autoApplyArmed = true
             if (!presetController.busy) {
-                displayController.discoverMonitors()
+                displayCtrl.discoverMonitors()
             }
         }
     }
@@ -274,7 +274,7 @@ Item {
         id: feedbackProc
         onRunningChanged: {
             if (!running && root.pendingFeedbackCmd) {
-                var nextCmd = root.pendingFeedbackCmd
+                let nextCmd = root.pendingFeedbackCmd
                 root.pendingFeedbackCmd = null
                 feedbackProc.command = nextCmd
                 feedbackProc.running = true
@@ -287,7 +287,7 @@ Item {
         onExited: function(exitCode) {
             if (exitCode === 0) {
                 root.showManualOsd("Mirror toggled", "󰍺")
-                displayController.discoverMonitors()
+                displayCtrl.discoverMonitors()
             } else {
                 root.showManualOsd("Mirror failed", "󰍺")
             }
@@ -373,7 +373,7 @@ Item {
             return
         }
         try {
-            var parsed = JSON.parse(raw)
+            let parsed = JSON.parse(raw)
             root.brightnessState = (parsed && typeof parsed === "object" && !Array.isArray(parsed)) ? parsed : ({})
         } catch (e) {
             console.warn("[Battery Display Profiles] Failed to parse brightness.json:", e)
@@ -400,7 +400,7 @@ Item {
 
     function setManualOverride(entryId, mode) {
         var targetEntry = null
-        for (var i = 0; i < root.configuredMonitors.length; i++) {
+        for (let i = 0; i < root.configuredMonitors.length; i++) {
             if (root.configuredMonitors[i].id === entryId) {
                 targetEntry = root.configuredMonitors[i]
                 break
@@ -410,12 +410,12 @@ Item {
             return false
         }
 
-        var live = root.matchedLiveById[entryId] || displayController.findMonitor(targetEntry.name)
-        if (!live || !displayController.modeExists(live, mode)) {
+        var live = root.matchedLiveById[entryId] || displayCtrl.findMonitor(targetEntry.name)
+        if (!live || !displayCtrl.modeExists(live, mode)) {
             return false
         }
 
-        var normalizedMode = displayController.normalizeMode(mode)
+        var normalizedMode = displayCtrl.normalizeMode(mode)
         var nextOverrides = Object.assign({}, root.manualOverrides)
         nextOverrides[entryId] = {
             mode: normalizedMode,
@@ -507,7 +507,7 @@ Item {
 
         var reconciled = ProfileModel.reconcileConfiguration(
             entry,
-            displayController.monitors,
+            displayCtrl.monitors,
             DisplayModel,
             { hasDiscoveredMonitors: root.hasDiscoveredMonitors }
         )
@@ -519,7 +519,7 @@ Item {
             root.configuredMonitors = reconciled.entries
             root.configLoaded = true
             root.configValid = reconciled.entries.length > 0
-            displayController.discoverMonitors()
+            displayCtrl.discoverMonitors()
             return
         }
 
@@ -527,7 +527,7 @@ Item {
         var byId = reconciled.byId
         var configNeedsPersist = reconciled.needsPersist
 
-        for (var ci = 0; ci < reconciled.changes.length; ci++) {
+        for (let ci = 0; ci < reconciled.changes.length; ci++) {
             console.log("[Battery Display Profiles]", reconciled.changes[ci])
         }
 
@@ -536,12 +536,12 @@ Item {
         var nextOverrides = Object.assign({}, root.manualOverrides)
         var presentIds = {}
 
-        for (var p = 0; p < parsedMonitors.length; p++) {
-            var newMon = parsedMonitors[p]
+        for (let p = 0; p < parsedMonitors.length; p++) {
+            let newMon = parsedMonitors[p]
             presentIds[newMon.id] = true
 
-            var oldMon = null
-            for (var o = 0; o < root.configuredMonitors.length; o++) {
+            let oldMon = null
+            for (let o = 0; o < root.configuredMonitors.length; o++) {
                 if (root.configuredMonitors[o].id === newMon.id) {
                     oldMon = root.configuredMonitors[o]
                     break
@@ -562,8 +562,8 @@ Item {
                     newMon.name + "; invalidated applied state for immediate re-application"
                 )
             } else if (nextOverrides[newMon.id]) {
-                var matchedLive = byId[newMon.id]
-                if (matchedLive && !displayController.modeExists(matchedLive, nextOverrides[newMon.id].mode)) {
+                let matchedLive = byId[newMon.id]
+                if (matchedLive && !displayCtrl.modeExists(matchedLive, nextOverrides[newMon.id].mode)) {
                     delete nextOverrides[newMon.id]
                     delete nextAppliedState[newMon.id]
                     console.log(
@@ -575,12 +575,12 @@ Item {
         }
 
         // Prune removed entries from runtime maps
-        for (var appId in nextAppliedState) {
+        for (let appId in nextAppliedState) {
             if (nextAppliedState.hasOwnProperty(appId) && !presentIds[appId]) {
                 delete nextAppliedState[appId]
             }
         }
-        for (var ovId in nextOverrides) {
+        for (let ovId in nextOverrides) {
             if (nextOverrides.hasOwnProperty(ovId) && !presentIds[ovId]) {
                 delete nextOverrides[ovId]
             }
@@ -599,8 +599,8 @@ Item {
             parsedMonitors.length,
             "monitor(s) (lowBatteryThreshold=" + nextThreshold + "%)"
         )
-        for (var k = 0; k < parsedMonitors.length; k++) {
-            var cm = parsedMonitors[k]
+        for (let k = 0; k < parsedMonitors.length; k++) {
+            let cm = parsedMonitors[k]
             console.log(
                 "  - " + cm.id + " [" + cm.name + "]" +
                 " (enabled=" + cm.enabled +
@@ -698,7 +698,7 @@ Item {
         if (root.switchFeedback === "off") return
 
         if (root.switchFeedback === "osd") {
-            var osdText = ProfileModel.formatOsdReport(report.tier, report.items)
+            let osdText = ProfileModel.formatOsdReport(report.tier, report.items)
             if (osdText === "") return
             root.sendFeedbackCommand([
                 "omarchy-osd",
@@ -707,7 +707,7 @@ Item {
                 "-d", "1800"
             ])
         } else if (root.switchFeedback === "notification") {
-            var notifText = ProfileModel.formatSwitchReport(report.tier, report.items)
+            let notifText = ProfileModel.formatSwitchReport(report.tier, report.items)
             if (notifText === "") return
             root.sendFeedbackCommand([
                 "omarchy-notification-send",
@@ -738,9 +738,9 @@ Item {
     function resolveTargets(target) {
         var key = String(target === null || target === undefined ? "" : target).trim()
         if (key === "" || key.toLowerCase() === "focused") {
-            var liveList = displayController.monitors || []
-            var focusedLive = null
-            for (var f = 0; f < liveList.length; f++) {
+            let liveList = displayCtrl.monitors || []
+            let focusedLive = null
+            for (let f = 0; f < liveList.length; f++) {
                 if (liveList[f] && liveList[f].focused === true) {
                     focusedLive = liveList[f]
                     break
@@ -748,10 +748,10 @@ Item {
             }
             if (!focusedLive && liveList.length > 0) focusedLive = liveList[0]
             if (!focusedLive) return []
-            for (var c = 0; c < root.configuredMonitors.length; c++) {
-                var entry = root.configuredMonitors[c]
+            for (let c = 0; c < root.configuredMonitors.length; c++) {
+                let entry = root.configuredMonitors[c]
                 if (!entry.enabled) continue
-                var matched = root.matchedLiveById[entry.id]
+                let matched = root.matchedLiveById[entry.id]
                 if ((matched && matched.name === focusedLive.name) || entry.name === focusedLive.name) {
                     return [entry]
                 }
@@ -760,21 +760,21 @@ Item {
         }
 
         if (key.toLowerCase() === "all") {
-            var all = []
-            for (var i = 0; i < root.configuredMonitors.length; i++) {
-                var conf = root.configuredMonitors[i]
+            let all = []
+            for (let i = 0; i < root.configuredMonitors.length; i++) {
+                let conf = root.configuredMonitors[i]
                 if (!conf.enabled) continue
-                if (root.matchedLiveById[conf.id] || displayController.findMonitor(conf.name)) {
+                if (root.matchedLiveById[conf.id] || displayCtrl.findMonitor(conf.name)) {
                     all.push(conf)
                 }
             }
             return all
         }
 
-        for (var j = 0; j < root.configuredMonitors.length; j++) {
-            var item = root.configuredMonitors[j]
+        for (let j = 0; j < root.configuredMonitors.length; j++) {
+            let item = root.configuredMonitors[j]
             if (!item.enabled) continue
-            var live = root.matchedLiveById[item.id]
+            let live = root.matchedLiveById[item.id]
             if (item.id === key || item.name === key || (live && live.name === key)) {
                 return [item]
             }
@@ -783,9 +783,9 @@ Item {
     }
 
     function modesForEntryAtCurrentRes(entry) {
-        var live = root.matchedLiveById[entry.id] || displayController.findMonitor(entry.name)
+        var live = root.matchedLiveById[entry.id] || displayCtrl.findMonitor(entry.name)
         if (!live) return []
-        var curModes = displayController.modesForCurrentResolution(live)
+        var curModes = displayCtrl.modesForCurrentResolution(live)
         return curModes.map(function(m) { return m.raw })
     }
 
@@ -806,15 +806,15 @@ Item {
         var messages = []
         var osdLabel = ""
         var shouldWrap = wrap === true
-        for (var i = 0; i < targets.length; i++) {
-            var entry = targets[i]
-            var modes = root.modesForEntryAtCurrentRes(entry)
+        for (let i = 0; i < targets.length; i++) {
+            let entry = targets[i]
+            let modes = root.modesForEntryAtCurrentRes(entry)
             if (modes.length === 0) continue
-            var live = root.matchedLiveById[entry.id] || displayController.findMonitor(entry.name)
-            var currentEff = ProfileModel.effectiveTarget(entry, root.powerTier, root.manualOverrides[entry.id])
-            var baseMode = currentEff.mode || (live ? displayController.currentMode(live) : "")
-            var nextMode = ProfileModel.stepRate(modes, baseMode, delta, shouldWrap)
-            if (nextMode === "" || displayController.modesEquivalent(nextMode, baseMode)) {
+            let live = root.matchedLiveById[entry.id] || displayCtrl.findMonitor(entry.name)
+            let currentEff = ProfileModel.effectiveTarget(entry, root.powerTier, root.manualOverrides[entry.id])
+            let baseMode = currentEff.mode || (live ? displayCtrl.currentMode(live) : "")
+            let nextMode = ProfileModel.stepRate(modes, baseMode, delta, shouldWrap)
+            if (nextMode === "" || displayCtrl.modesEquivalent(nextMode, baseMode)) {
                 messages.push(root.formatTargetRateMsg(live ? live.name : entry.name, baseMode))
                 if (osdLabel === "") osdLabel = root.formatShortRateOsd(baseMode, "")
                 continue
@@ -839,11 +839,11 @@ Item {
         var messages = []
         var osdLabel = ""
         var osdIcon = "display"
-        for (var i = 0; i < targets.length; i++) {
-            var entry = targets[i]
-            var live = root.matchedLiveById[entry.id] || displayController.findMonitor(entry.name)
-            var monName = live ? live.name : entry.name
-            var plan = ProfileModel.toggleTierTargetMode(entry, root.powerTier, root.manualOverrides[entry.id])
+        for (let i = 0; i < targets.length; i++) {
+            let entry = targets[i]
+            let live = root.matchedLiveById[entry.id] || displayCtrl.findMonitor(entry.name)
+            let monName = live ? live.name : entry.name
+            let plan = ProfileModel.toggleTierTargetMode(entry, root.powerTier, root.manualOverrides[entry.id])
             if (plan.action === "clear") {
                 root.clearManualOverride(entry.id)
                 messages.push(root.formatTargetRateMsg(monName, plan.mode) + " (Auto)")
@@ -855,7 +855,7 @@ Item {
                 if (root.setManualOverride(entry.id, plan.mode)) {
                     messages.push(root.formatTargetRateMsg(monName, plan.mode))
                     if (osdLabel === "") {
-                        var otherTier = ProfileModel.powerSource(root.powerTier) === "ac" ? "battery" : "ac"
+                        let otherTier = ProfileModel.powerSource(root.powerTier) === "ac" ? "battery" : "ac"
                         osdLabel = root.formatShortRateOsd(plan.mode, ProfileModel.tierShortLabel(otherTier))
                         osdIcon = ProfileModel.tierIcon(otherTier)
                     }
@@ -872,12 +872,12 @@ Item {
         if (targets.length === 0) return "error: no matching monitor"
         var messages = []
         var osdLabel = ""
-        for (var i = 0; i < targets.length; i++) {
-            var entry = targets[i]
-            var live = root.matchedLiveById[entry.id] || displayController.findMonitor(entry.name)
-            var monName = live ? live.name : entry.name
+        for (let i = 0; i < targets.length; i++) {
+            let entry = targets[i]
+            let live = root.matchedLiveById[entry.id] || displayCtrl.findMonitor(entry.name)
+            let monName = live ? live.name : entry.name
             root.clearManualOverride(entry.id)
-            var base = ProfileModel.targetForTier(entry, root.powerTier)
+            let base = ProfileModel.targetForTier(entry, root.powerTier)
             messages.push(root.formatTargetRateMsg(monName, base.mode) + " (Auto)")
             if (osdLabel === "") osdLabel = root.formatShortRateOsd(base.mode, "Auto")
         }
@@ -889,11 +889,11 @@ Item {
         var t = String(tier === null || tier === undefined ? "" : tier).trim()
         var lower = t.toLowerCase()
         if (lower === "auto") {
-            var cleared = 0
-            for (var i = 0; i < root.configuredMonitors.length; i++) {
+            let cleared = 0
+            for (let i = 0; i < root.configuredMonitors.length; i++) {
                 if (root.clearManualOverride(root.configuredMonitors[i].id)) cleared++
             }
-            var autoMsg = "Profile: Auto (" + ProfileModel.tierDisplayLabel(root.powerTier) + ")"
+            let autoMsg = "Profile: Auto (" + ProfileModel.tierDisplayLabel(root.powerTier) + ")"
             root.showManualOsd("Auto · " + ProfileModel.tierShortLabel(root.powerTier), ProfileModel.tierIcon(root.powerTier))
             return autoMsg
         }
@@ -904,12 +904,12 @@ Item {
         }
         var messages = []
         var firstMode = ""
-        for (var j = 0; j < root.configuredMonitors.length; j++) {
-            var entry = root.configuredMonitors[j]
+        for (let j = 0; j < root.configuredMonitors.length; j++) {
+            let entry = root.configuredMonitors[j]
             if (!entry.enabled) continue
-            var target = ProfileModel.targetForTier(entry, resolvedTier)
+            let target = ProfileModel.targetForTier(entry, resolvedTier)
             if (target.mode && root.setManualOverride(entry.id, target.mode)) {
-                var live = root.matchedLiveById[entry.id]
+                let live = root.matchedLiveById[entry.id]
                 messages.push(root.formatTargetRateMsg(live ? live.name : entry.name, target.mode))
                 if (firstMode === "") firstMode = target.mode
             }
@@ -934,7 +934,7 @@ Item {
         var preset = PresetModel.findPresetByName(root.presets, name)
         if (!preset) return "error: preset not found"
         if (presetController.busy) return "busy: applying " + presetController.runningPreset
-        if (root.processingQueue || displayController.busy) return "busy: display operation in progress"
+        if (root.processingQueue || displayCtrl.busy) return "busy: display operation in progress"
         root.pendingPresetName = preset.name
         var started = presetController.apply(preset, root.mirroredNow)
         if (!started) {
@@ -947,7 +947,7 @@ Item {
     function saveCurrentAsPreset(name) {
         var cleanName = PresetModel.sanitizeName(name)
         if (cleanName === "") return "error: invalid preset name"
-        var captured = PresetModel.captureLayout(cleanName, displayController.monitors || [], root.mirroredNow)
+        var captured = PresetModel.captureLayout(cleanName, displayCtrl.monitors || [], root.mirroredNow)
         if (!captured) return "error: no active displays to capture"
         var existing = PresetModel.findPresetByName(root.presets, cleanName)
         if (existing) {
@@ -1009,12 +1009,12 @@ Item {
 
     function stateJson() {
         var monitorsOut = []
-        for (var i = 0; i < root.configuredMonitors.length; i++) {
-            var conf = root.configuredMonitors[i]
-            var live = root.matchedLiveById[conf.id] || null
-            var curMode = live ? displayController.currentMode(live) : ""
-            var parsed = ProfileModel.parseModeSimple(curMode)
-            var ov = root.manualOverrides[conf.id] || null
+        for (let i = 0; i < root.configuredMonitors.length; i++) {
+            let conf = root.configuredMonitors[i]
+            let live = root.matchedLiveById[conf.id] || null
+            let curMode = live ? displayCtrl.currentMode(live) : ""
+            let parsed = ProfileModel.parseModeSimple(curMode)
+            let ov = root.manualOverrides[conf.id] || null
             monitorsOut.push({
                 id: conf.id,
                 name: live ? live.name : conf.name,
@@ -1046,17 +1046,17 @@ Item {
         }
 
         if (config.bar && config.bar.layout) {
-            var sections = Object.keys(config.bar.layout)
+            let sections = Object.keys(config.bar.layout)
 
-            for (var sectionIndex = 0; sectionIndex < sections.length; sectionIndex++) {
-                var section = config.bar.layout[sections[sectionIndex]]
+            for (let sectionIndex = 0; sectionIndex < sections.length; sectionIndex++) {
+                let section = config.bar.layout[sections[sectionIndex]]
 
                 if (!Array.isArray(section)) {
                     continue
                 }
 
-                for (var itemIndex = 0; itemIndex < section.length; itemIndex++) {
-                    var item = section[itemIndex]
+                for (let itemIndex = 0; itemIndex < section.length; itemIndex++) {
+                    let item = section[itemIndex]
 
                     if (
                         item &&
@@ -1069,8 +1069,8 @@ Item {
         }
 
         if (Array.isArray(config.plugins)) {
-            for (var pluginIndex = 0; pluginIndex < config.plugins.length; pluginIndex++) {
-                var plugin = config.plugins[pluginIndex]
+            for (let pluginIndex = 0; pluginIndex < config.plugins.length; pluginIndex++) {
+                let plugin = config.plugins[pluginIndex]
 
                 if (
                     plugin &&
@@ -1094,10 +1094,10 @@ Item {
 
         var tier = root.powerTier
 
-        for (var i = 0; i < root.configuredMonitors.length; i++) {
-            var conf = root.configuredMonitors[i]
-            var entryId = conf.id
-            var monitor = root.matchedLiveById[entryId] || null
+        for (let i = 0; i < root.configuredMonitors.length; i++) {
+            let conf = root.configuredMonitors[i]
+            let entryId = conf.id
+            let monitor = root.matchedLiveById[entryId] || null
 
             if (!conf.enabled) {
                 continue
@@ -1111,10 +1111,10 @@ Item {
                 continue
             }
 
-            var monitorName = monitor.name
-            var target = ProfileModel.effectiveTarget(conf, tier, root.manualOverrides[entryId])
-            var targetMode = target.mode
-            var targetVrr = target.vrr
+            let monitorName = monitor.name
+            let target = ProfileModel.effectiveTarget(conf, tier, root.manualOverrides[entryId])
+            let targetMode = target.mode
+            let targetVrr = target.vrr
 
             if (!targetMode || targetMode === "") {
                 console.warn(
@@ -1126,7 +1126,7 @@ Item {
                 continue
             }
 
-            if (!displayController.validateMode(monitorName, targetMode)) {
+            if (!displayCtrl.validateMode(monitorName, targetMode)) {
                 console.warn(
                     "[Battery Display Profiles] Refusing unavailable mode for",
                     monitorName + ":",
@@ -1135,27 +1135,27 @@ Item {
                 continue
             }
 
-            var normalizedTarget = displayController.normalizeMode(targetMode)
-            var currentMode = displayController.currentMode(monitor)
+            let normalizedTarget = displayCtrl.normalizeMode(targetMode)
+            let currentMode = displayCtrl.currentMode(monitor)
 
             // Check if already recorded as applied for this tier, mode, and VRR
-            var lastState = root.appliedState[entryId]
+            let lastState = root.appliedState[entryId]
             if (
                 lastState &&
                 lastState.tier === tier &&
-                displayController.modesEquivalent(lastState.mode, normalizedTarget) &&
-                displayController.modesEquivalent(currentMode, normalizedTarget) &&
+                displayCtrl.modesEquivalent(lastState.mode, normalizedTarget) &&
+                displayCtrl.modesEquivalent(currentMode, normalizedTarget) &&
                 lastState.vrr === targetVrr
             ) {
                 continue
             }
 
             // Check if physical monitor is already at the desired mode and VRR
-            var vrrAlreadyMatches = (targetVrr === null) ||
+            let vrrAlreadyMatches = (targetVrr === null) ||
                 (targetVrr === 0 && monitor.vrr === false) ||
                 (targetVrr === 1 && monitor.vrr === true)
 
-            if (displayController.modesEquivalent(currentMode, normalizedTarget) && vrrAlreadyMatches) {
+            if (displayCtrl.modesEquivalent(currentMode, normalizedTarget) && vrrAlreadyMatches) {
                 console.log(
                     "[Battery Display Profiles] Monitor",
                     monitorName,
@@ -1163,7 +1163,7 @@ Item {
                     normalizedTarget,
                     "(" + tier + (targetVrr !== null ? ", vrr=" + targetVrr : "") + ")"
                 )
-                var nextState = Object.assign({}, root.appliedState)
+                let nextState = Object.assign({}, root.appliedState)
                 nextState[entryId] = {
                     tier: tier,
                     mode: normalizedTarget,
@@ -1174,14 +1174,14 @@ Item {
             }
 
             // Needs mode or VRR change — update queued item or append
-            var updatedExisting = false
-            for (var q = 0; q < root.pendingQueue.length; q++) {
+            let updatedExisting = false
+            for (let q = 0; q < root.pendingQueue.length; q++) {
                 if (root.pendingQueue[q].entryId === entryId) {
                     if (q === 0 && root.processingQueue) {
                         // Already applying the exact same target — don't push a duplicate
-                        var activeItem = root.pendingQueue[0]
+                        let activeItem = root.pendingQueue[0]
                         if (activeItem.monitorName === monitorName &&
-                            displayController.modesEquivalent(activeItem.mode, normalizedTarget) &&
+                            displayCtrl.modesEquivalent(activeItem.mode, normalizedTarget) &&
                             activeItem.vrr === targetVrr &&
                             activeItem.tier === tier) {
                             updatedExisting = true
@@ -1236,7 +1236,7 @@ Item {
             item.vrr !== null ? ("vrr = " + item.vrr) : ""
         )
 
-        var started = displayController.applyMode(item.monitorName, item.mode, item.vrr)
+        var started = displayCtrl.applyMode(item.monitorName, item.mode, item.vrr)
         if (!started) {
             console.warn(
                 "[Battery Display Profiles] Failed to initiate mode change for",
@@ -1249,7 +1249,7 @@ Item {
     }
 
     function flushPendingBrightnessRestores() {
-        if (root.processingQueue || root.pendingQueue.length > 0 || displayController.busy) {
+        if (root.processingQueue || root.pendingQueue.length > 0 || displayCtrl.busy) {
             return
         }
         if (brightnessController.busy) {
@@ -1264,11 +1264,11 @@ Item {
         var restores = root.pendingBrightnessRestores
         root.pendingBrightnessRestores = ({})
 
-        for (var i = 0; i < pendingIds.length; i++) {
-            var entryId = pendingIds[i]
-            var targetSource = restores[entryId]
-            var entry = null
-            for (var c = 0; c < root.configuredMonitors.length; c++) {
+        for (let i = 0; i < pendingIds.length; i++) {
+            let entryId = pendingIds[i]
+            let targetSource = restores[entryId]
+            let entry = null
+            for (let c = 0; c < root.configuredMonitors.length; c++) {
                 if (root.configuredMonitors[c].id === entryId) {
                     entry = root.configuredMonitors[c]
                     break
@@ -1276,11 +1276,11 @@ Item {
             }
             if (!entry || !entry.enabled || !entry.brightnessMemory) continue
 
-            var live = root.matchedLiveById[entryId]
+            let live = root.matchedLiveById[entryId]
             if (!live) continue
 
-            var perDisplay = root.brightnessState[entryId]
-            var savedPct = perDisplay ? perDisplay[targetSource] : undefined
+            let perDisplay = root.brightnessState[entryId]
+            let savedPct = perDisplay ? perDisplay[targetSource] : undefined
             if (typeof savedPct === "number" && isFinite(savedPct)) {
                 brightnessController.enqueueWrite(entryId, live.name, targetSource, savedPct)
             }
@@ -1310,8 +1310,8 @@ Item {
 
         var nextOverrides = Object.assign({}, root.manualOverrides)
         var overridesChanged = false
-        for (var i = 0; i < root.configuredMonitors.length; i++) {
-            var conf = root.configuredMonitors[i]
+        for (let i = 0; i < root.configuredMonitors.length; i++) {
+            let conf = root.configuredMonitors[i]
             if (nextOverrides[conf.id] && !ProfileModel.overrideSurvivesTierChange(conf, prev, next)) {
                 delete nextOverrides[conf.id]
                 overridesChanged = true
@@ -1329,11 +1329,11 @@ Item {
         var oldSource = ProfileModel.powerSource(prev)
         var newSource = ProfileModel.powerSource(next)
         if (oldSource !== newSource) {
-            var nextRestores = Object.assign({}, root.pendingBrightnessRestores)
-            for (var j = 0; j < root.configuredMonitors.length; j++) {
-                var entry = root.configuredMonitors[j]
+            let nextRestores = Object.assign({}, root.pendingBrightnessRestores)
+            for (let j = 0; j < root.configuredMonitors.length; j++) {
+                let entry = root.configuredMonitors[j]
                 if (!entry.enabled || !entry.brightnessMemory) continue
-                var live = root.matchedLiveById[entry.id]
+                let live = root.matchedLiveById[entry.id]
                 if (!live) continue
                 brightnessController.enqueueRead(entry.id, live.name, oldSource)
                 nextRestores[entry.id] = newSource
@@ -1344,7 +1344,7 @@ Item {
         root.appliedState = ({})
         root.switchReport = { tier: next, items: [] }
         if (!skipDiscover) {
-            displayController.discoverMonitors()
+            displayCtrl.discoverMonitors()
         }
         return true
     }
@@ -1377,6 +1377,6 @@ Item {
             "tier =", root.powerTier
         )
         console.log("[Battery Display Profiles] Reading:", root.shellConfigPath)
-        displayController.discoverMonitors()
+        displayCtrl.discoverMonitors()
     }
 }

@@ -30,4 +30,10 @@
 - Invalidate profile caches across `(powerTier, appliedMode, vrr)` so that profile modifications on the current tier trigger immediate application.
 
 ## 5. Live Verification Standard
-- Always validate the plugin via `omarchy plugin validate .` and verify runtime behavior on the live system before marking tasks complete.
+- After making any change to the repo, run and confirm zero errors from:
+  ```bash
+  omarchy plugin validate "$PLUGIN_DIR"
+  qmllint -I "$OMARCHY_PATH/shell" "$PLUGIN_DIR"/*.qml
+  omarchy-shell shell rescanPlugins && omarchy plugin list --json
+  ```
+- Verify runtime behavior on the live system before marking tasks complete.
