@@ -8,8 +8,12 @@ Item {
     id: map
 
     property bool hasCursor: false
+    property bool compact: false
+    property real maxHeight: Style.space(100)
+    property bool showLabels: !compact
     property var shownRects: []
     property var mirroredBy: ({})
+    property var monitorNumbers: ({})
     property bool layoutMovable: false
     property bool hasPendingRects: false
     property string activeMonitorName: ""
@@ -40,8 +44,11 @@ Item {
         return b
     }
 
-    readonly property real ratio: Math.min(width * 0.8 / bounds.w, Style.space(100) / bounds.h)
-    readonly property real stackStep: Style.space(6)
+    readonly property real ratio: Math.min(
+        width * (map.compact ? 0.92 : 0.8) / bounds.w,
+        map.maxHeight / bounds.h
+    )
+    readonly property real stackStep: map.compact ? Style.space(3) : Style.space(6)
     readonly property int stackDepth: {
         var rects = map.shownRects || []
         var depth = 0
@@ -111,7 +118,31 @@ Item {
                 }
             }
 
+            Rectangle {
+                readonly property int screenNum: Number((map.monitorNumbers || {})[screenRect.modelData.name]) || 0
+                visible: !map.compact && screenNum > 0
+                anchors.top: parent.top
+                anchors.left: parent.left
+                anchors.margins: Style.space(4)
+                width: Math.max(Style.space(16), numLabel.implicitWidth + Style.space(6))
+                height: Style.space(16)
+                radius: Style.cornerRadius > 0 ? Style.space(2) : 0
+                color: screenRect.isCurrent ? map.accentColor : Util.alpha(map.fg, 0.22)
+
+                Text {
+                    id: numLabel
+                    anchors.centerIn: parent
+                    textFormat: Text.PlainText
+                    text: String(parent.screenNum)
+                    color: screenRect.isCurrent ? Commons.Color.background : map.fg
+                    font.family: map.uiFontFamily
+                    font.pixelSize: Math.max(9, Style.font.caption - 1)
+                    font.bold: true
+                }
+            }
+
             Text {
+                visible: map.showLabels && screenRect.width >= Style.space(26)
                 anchors.centerIn: parent
                 width: parent.width - Style.space(6)
                 horizontalAlignment: Text.AlignHCenter
@@ -125,7 +156,9 @@ Item {
             }
 
             MouseArea {
-                readonly property bool canDrag: map.layoutMovable && !map.hasPendingRects
+                readonly property bool canDrag: !map.compact && map.layoutMovable && !map.hasPendingRects
+                enabled: !map.compact
+                visible: !map.compact
                 anchors.fill: parent
                 hoverEnabled: true
                 cursorShape: !canDrag ? Qt.ArrowCursor : (pressed ? Qt.ClosedHandCursor : Qt.OpenHandCursor)

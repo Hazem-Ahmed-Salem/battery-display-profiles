@@ -2,10 +2,10 @@
   "schemaVersion": 1,
   "id": "hazem.battery.display",
   "name": "Battery Display Profiles",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "author": "Hazem-Ahmed-Salem",
   "license": "MIT",
-  "description": "Automatically switches display profiles based on AC or battery power, with saved multi-monitor layout presets, bar shortcuts, optional Hz badge/feedback, and Hyprland IPC hooks.",
+  "description": "Automatically switches display profiles based on AC or battery power, with a two-tab display & layout panel, orientation controls, live brightness, Night Light temperature, Super+P projection overlay, numbered identify overlays, cursor edge crossing, inactive monitor dimming, and saved multi-monitor presets.",
   "kinds": [
     "service",
     "bar-widget"
@@ -17,14 +17,16 @@
   },
   "barWidget": {
     "displayName": "Battery Display Profiles",
-    "description": "Display power profile switcher and manual monitor refresh rate controls",
+    "description": "Display power profile switcher and full multi-monitor controls",
     "category": "System",
     "aliases": [
       "display",
       "battery",
       "monitor",
       "refresh rate",
-      "hz"
+      "hz",
+      "rotation",
+      "layout"
     ],
     "defaultSection": "right",
     "allowMultiple": false,
@@ -37,7 +39,18 @@
       "presets": [],
       "showHzBadge": false,
       "barShortcuts": true,
-      "switchFeedback": "off"
+      "switchFeedback": "off",
+      "fullscreenBoost": "off",
+      "fullscreenBoostVrr": 3,
+      "fullscreenBoostOnBattery": true,
+      "nightlightAuto": "off",
+      "cursorEdgeCrossing": false,
+      "verticalOrientationRules": true,
+      "verticalWallpaper": false,
+      "autoIdentifyOnOpen": false,
+      "inactiveDimEnabled": false,
+      "inactiveDimMinutes": 10,
+      "inactiveDimLevel": 25
     },
     "schema": [
       {
@@ -80,6 +93,73 @@
           "notification"
         ],
         "defaultValue": "off"
+      },
+      {
+        "key": "fullscreenBoost",
+        "type": "enum",
+        "label": "Fullscreen / Game Boost",
+        "options": [
+          "off",
+          "games",
+          "all"
+        ],
+        "defaultValue": "off"
+      },
+      {
+        "key": "fullscreenBoostVrr",
+        "type": "integer",
+        "label": "Fullscreen Boost VRR mode (0-3)"
+      },
+      {
+        "key": "fullscreenBoostOnBattery",
+        "type": "boolean",
+        "label": "Allow Fullscreen Boost on battery"
+      },
+      {
+        "key": "nightlightAuto",
+        "type": "enum",
+        "label": "Auto Night Light tier",
+        "options": [
+          "off",
+          "battery",
+          "lowBattery"
+        ],
+        "defaultValue": "off"
+      },
+      {
+        "key": "cursorEdgeCrossing",
+        "type": "boolean",
+        "label": "Cursor crosses mismatched monitor edges"
+      },
+      {
+        "key": "verticalOrientationRules",
+        "type": "boolean",
+        "label": "Vertical workspace & touch orientation rules"
+      },
+      {
+        "key": "verticalWallpaper",
+        "type": "boolean",
+        "label": "Portrait wallpapers on vertical monitors"
+      },
+      {
+        "key": "autoIdentifyOnOpen",
+        "type": "boolean",
+        "label": "Auto-identify monitors on panel open"
+      },
+      {
+        "key": "inactiveDimEnabled",
+        "type": "boolean",
+        "label": "Dim unfocused secondary monitors"
+      },
+      {
+        "key": "inactiveDimMinutes",
+        "type": "integer",
+        "label": "Inactive monitor dim delay (minutes)"
+      },
+      {
+        "key": "inactiveDimLevel",
+        "type": "integer",
+        "label": "Inactive monitor dim level (%)"
       }
     ]
   }

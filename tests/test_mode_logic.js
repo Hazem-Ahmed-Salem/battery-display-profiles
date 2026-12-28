@@ -544,11 +544,11 @@ console.log("==> Running DisplayController logic tests...");
     const override = { mode: "2560x1600@165", tier: "battery" };
     assert.deepStrictEqual(
         ProfileModel.effectiveTarget(monWithLow, "battery", override),
-        { mode: "2560x1600@165", vrr: 0, overridden: true }
+        { mode: "2560x1600@165", vrr: 0, overridden: true, source: "manual" }
     );
     assert.deepStrictEqual(
         ProfileModel.effectiveTarget(monWithLow, "lowBattery", override),
-        { mode: "2560x1600@60", vrr: 0, overridden: false }
+        { mode: "2560x1600@60", vrr: 0, overridden: false, source: "tier" }
     );
 
     assert.strictEqual(ProfileModel.overrideSurvivesTierChange(monWithLow, "ac", "battery"), false);
@@ -786,6 +786,148 @@ console.log("==> Running DisplayController logic tests...");
     assert.strictEqual(skipped.entries[0].batteryMode, "2560x1600@60");
 
     console.log("  ✓ Test 14: ProfileModel.reconcileConfiguration passed");
+}
+
+// Test 15: 4-level precedence, timed override expiry, and fullscreen/game boost detection
+{
+    const entry = ProfileModel.normalizeEntry({
+        id: "edp",
+        name: "eDP-1",
+        acMode: "2560x1600@165",
+        batteryMode: "2560x1600@60",
+        acVrr: 0,
+        batteryVrr: 0
+    });
+
+    // Tier default
+    assert.deepStrictEqual(
+        ProfileModel.effectiveTarget(entry, "battery", null, {}),
+        { mode: "2560x1600@60", vrr: 0, overridden: false, source: "tier" }
+    );
+
+    // Preset lock overrides tier default
+    assert.deepStrictEqual(
+        ProfileModel.effectiveTarget(entry, "battery", null, {
+            presetLock: { mode: "2560x1600@120", vrr: 2 }
+        }),
+        { mode: "2560x1600@120", vrr: 2, overridden: false, source: "preset" }
+    );
+
+    // Fullscreen boost overrides preset lock
+    assert.deepStrictEqual(
+        ProfileModel.effectiveTarget(entry, "battery", null, {
+            presetLock: { mode: "2560x1600@120", vrr: 2 },
+            fullscreenBoost: { mode: "2560x1600@165", vrr: 3 }
+        }),
+        { mode: "2560x1600@165", vrr: 3, overridden: false, source: "fullscreen" }
+    );
+
+    // Manual override beats everything
+    const now = 1000000;
+    const timedOv = { mode: "2560x1600@120", tier: "ac", expiresAt: now + 60000 };
+    assert.deepStrictEqual(
+        ProfileModel.effectiveTarget(entry, "battery", timedOv, {
+            nowMs: now,
+            presetLock: { mode: "2560x1600@60", vrr: 0 },
+            fullscreenBoost: { mode: "2560x1600@165", vrr: 3 }
+        }),
+        { mode: "2560x1600@120", vrr: 0, overridden: true, source: "manual" }
+    );
+    // Timed override survives power tier changes while unexpired
+    assert.strictEqual(ProfileModel.overrideSurvivesTierChange(entry, "ac", "battery", timedOv), true);
+    assert.strictEqual(ProfileModel.isOverrideActive(timedOv, "battery", now + 60001), false);
+    assert.strictEqual(ProfileModel.nextOverrideExpiryMs({ a: timedOv, b: { expiresAt: now + 10000 } }, now), 10000);
+    assert.strictEqual(ProfileModel.nextOverrideExpiryMs({ a: { mode: "x", tier: "ac" } }, now), -1);
+
+    // Expired override falls through to fullscreen boost
+    assert.deepStrictEqual(
+        ProfileModel.effectiveTarget(entry, "battery", timedOv, {
+            nowMs: now + 65000,
+            fullscreenBoost: { mode: "2560x1600@165", vrr: 3 }
+        }),
+        { mode: "2560x1600@165", vrr: 3, overridden: false, source: "fullscreen" }
+    );
+
+    // Fullscreen & game detection
+    assert.strictEqual(ProfileModel.sanitizeFullscreenBoost("GAMES"), "games");
+    assert.strictEqual(ProfileModel.sanitizeFullscreenBoost("bad"), "off");
+    assert.strictEqual(ProfileModel.isGameClient({ contentType: "game", class: "foo" }), true);
+    assert.strictEqual(ProfileModel.isGameClient({ tearingHint: true, class: "foo" }), true);
+    assert.strictEqual(ProfileModel.isGameClient({ class: "steam_app_730" }), true);
+    assert.strictEqual(ProfileModel.isGameClient({ class: "gamescope" }), true);
+    assert.strictEqual(ProfileModel.isGameClient({ class: "firefox", title: "YouTube" }), false);
+
+    const liveMons = [
+        { id: 0, name: "eDP-1", disabled: false, activeWorkspace: { id: 1, name: "1" } },
+        { id: 1, name: "HDMI-A-5", disabled: false, activeWorkspace: { id: 2, name: "2" } }
+    ];
+    const clients = [
+        { workspace: { id: 1, name: "1" }, monitor: 0, lastIpcObject: { fullscreen: 1, class: "steam_app_730", title: "CS2" } }, // maximized only (bit 1)
+        { workspace: { id: 2, name: "2" }, monitor: 1, lastIpcObject: { fullscreen: 2, class: "firefox", title: "Video" } }     // real fullscreen (bit 2), non-game
+    ];
+    assert.deepStrictEqual(ProfileModel.detectFullscreenBoostMonitors(clients, liveMons, "off"), {});
+    assert.deepStrictEqual(ProfileModel.detectFullscreenBoostMonitors(clients, liveMons, "games"), {});
+    const allFs = ProfileModel.detectFullscreenBoostMonitors(clients, liveMons, "all");
+    assert.ok(allFs["HDMI-A-5"]);
+    assert.strictEqual(allFs["HDMI-A-5"].isGame, false);
+    assert.strictEqual(allFs["eDP-1"], undefined); // maximized bit 1 ignored
+
+    const gameClients = [
+        { workspace: { id: 1, name: "1" }, monitor: 0, lastIpcObject: { fullscreen: 2, class: "steam_app_730", title: "CS2" } }
+    ];
+    const gameFs = ProfileModel.detectFullscreenBoostMonitors(gameClients, liveMons, "games");
+    assert.ok(gameFs["eDP-1"]);
+    assert.strictEqual(gameFs["eDP-1"].isGame, true);
+
+    console.log("  ✓ Test 15: precedence, timed overrides, and fullscreen/game detection passed");
+}
+
+// Test 16: Eco Battery brightness cap, Night Light auto-tier, and buildDiagnostics
+{
+    assert.strictEqual(ProfileModel.sanitizeBrightnessCap(0), 0);
+    assert.strictEqual(ProfileModel.sanitizeBrightnessCap(-10), 0);
+    assert.strictEqual(ProfileModel.sanitizeBrightnessCap(5), 10);
+    assert.strictEqual(ProfileModel.sanitizeBrightnessCap(40.4), 40);
+    assert.strictEqual(ProfileModel.sanitizeBrightnessCap(150), 100);
+    assert.strictEqual(ProfileModel.sanitizeBrightnessCap("bad"), 0);
+
+    assert.strictEqual(ProfileModel.sanitizeNightlightAuto("LOWBATTERY"), "lowBattery");
+    assert.strictEqual(ProfileModel.sanitizeNightlightAuto("low"), "lowBattery");
+    assert.strictEqual(ProfileModel.sanitizeNightlightAuto("battery"), "battery");
+    assert.strictEqual(ProfileModel.sanitizeNightlightAuto("invalid"), "off");
+
+    const a = ProfileModel.normalizeEntry({ id: "edp", name: "eDP-1", make: "BOE", model: "0x0B38", serial: "0x00000003", lowBatteryBrightnessCap: 40 });
+    const b = ProfileModel.normalizeEntry({ id: "edp", name: "eDP-1", make: "BOE", model: "0x0B38", serial: "0x00000003", lowBatteryBrightnessCap: 50 });
+    assert.strictEqual(a.lowBatteryBrightnessCap, 40);
+    assert.strictEqual(ProfileModel.entryEquals(a, b), false);
+
+    const diag = ProfileModel.buildDiagnostics({
+        configuredMonitors: [a],
+        matchedLiveById: {
+            edp: { name: "eDP-1", vrr: false, hardwareDetails: { vrrCapable: true } }
+        },
+        failedBrightness: { edp: true },
+        powerTier: "lowBattery",
+        uiAttached: true,
+        configLoaded: true,
+        configValid: true,
+        lowBatteryThreshold: 30,
+        fullscreenBoost: "games",
+        nightlightAuto: "lowBattery",
+        presets: [{ name: "Desk" }],
+        activePresetName: "Desk"
+    });
+    assert.strictEqual(diag.tier, "lowBattery");
+    assert.strictEqual(diag.uiAttached, true);
+    assert.strictEqual(diag.nightlightAuto, "lowBattery");
+    assert.strictEqual(diag.monitors.length, 1);
+    assert.strictEqual(diag.monitors[0].identityQuality, "weak-serial");
+    assert.strictEqual(diag.monitors[0].brightnessBackend, "backlight");
+    assert.strictEqual(diag.monitors[0].brightnessLockedOut, true);
+    assert.strictEqual(diag.monitors[0].lowBatteryBrightnessCap, 40);
+    assert.strictEqual(diag.monitors[0].vrrCapable, true);
+
+    console.log("  ✓ Test 16: Eco Battery cap, Night Light auto, and diagnostics passed");
 }
 
 console.log("==> All tests passed successfully!");

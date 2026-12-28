@@ -4,8 +4,33 @@
 
 var LOW_BATTERY_HYSTERESIS = 3
 var DEFAULT_LOW_BATTERY_THRESHOLD = 30
+var LOW_BATTERY_THRESHOLD_PRESETS = [15, 20, 30, 40, 50]
+var LOW_BATTERY_BRIGHTNESS_CAPS = [0, 30, 40, 50, 60]
 var RATE_TOLERANCE_HZ = 0.1
 var VALID_FEEDBACK_MODES = ["off", "osd", "notification"]
+var VALID_FULLSCREEN_BOOST_MODES = ["off", "games", "all"]
+var VALID_NIGHTLIGHT_MODES = ["off", "battery", "lowBattery"]
+
+var NIGHTLIGHT_AUTO_OPTIONS = [
+    { value: "off", label: "Off" },
+    { value: "battery", label: "Battery" },
+    { value: "lowBattery", label: "Low Bat" }
+]
+
+var FULLSCREEN_BOOST_OPTIONS = [
+    { value: "off", label: "Off" },
+    { value: "games", label: "Games" },
+    { value: "all", label: "All Fullscreen" }
+]
+
+var OVERRIDE_DURATION_OPTIONS = [
+    { value: 0, label: "Until power" },
+    { value: 30, label: "30m" },
+    { value: 60, label: "1h" },
+    { value: 120, label: "2h" }
+]
+
+var GAME_CLASS_RE = /^(steam_app_\d+|gamescope|lutris|heroic|wine|explorer\.exe|retroarch|rpcs3|dolphin-emu|yuzu|ryujinx|cemu|pcsx2|minecraft.*|prism.*|bottles)$/i
 
 var VRR_OPTIONS = [
     { value: null, label: "Unchanged" },
@@ -90,6 +115,38 @@ function vrrShortLabel(val) {
     return ""
 }
 
+function sanitizeBrightnessCap(val) {
+    if (val === null || val === undefined || val === "" || val === false) return 0
+    var n = Number(val)
+    if (isNaN(n) || !isFinite(n)) return 0
+    n = Math.round(n)
+    if (n <= 0) return 0
+    if (n < 10) return 10
+    if (n > 100) return 100
+    return n
+}
+
+function sanitizeNightlightAuto(val) {
+    var s = trimStr(val).toLowerCase()
+    if (s === "lowbattery" || s === "low") return "lowBattery"
+    if (s === "battery") return "battery"
+    return "off"
+}
+
+function sanitizeNightlightTemp(val) {
+    var n = Number(val)
+    if (!isFinite(n) || n <= 0) return 4000
+    n = Math.round(n / 100) * 100
+    if (n < 2500) return 2500
+    if (n > 6000) return 6000
+    return n
+}
+
+function sanitizeTab(val) {
+    var s = trimStr(val).toLowerCase()
+    return s === "layout" ? "layout" : "display"
+}
+
 function cloneEntry(entry) {
     return {
         id: trimStr(entry.id),
@@ -104,7 +161,8 @@ function cloneEntry(entry) {
         acVrr: coerceVrr(entry.acVrr),
         batteryVrr: coerceVrr(entry.batteryVrr),
         lowBatteryVrr: coerceVrr(entry.lowBatteryVrr),
-        brightnessMemory: entry.brightnessMemory === true
+        brightnessMemory: entry.brightnessMemory === true,
+        lowBatteryBrightnessCap: sanitizeBrightnessCap(entry.lowBatteryBrightnessCap)
     }
 }
 
@@ -129,7 +187,8 @@ function entryEquals(a, b) {
         a.acVrr === b.acVrr &&
         a.batteryVrr === b.batteryVrr &&
         a.lowBatteryVrr === b.lowBatteryVrr &&
-        a.brightnessMemory === b.brightnessMemory
+        a.brightnessMemory === b.brightnessMemory &&
+        sanitizeBrightnessCap(a.lowBatteryBrightnessCap) === sanitizeBrightnessCap(b.lowBatteryBrightnessCap)
 }
 
 function entryProfileChanged(oldEntry, newEntry) {
@@ -365,7 +424,8 @@ function createEntryFromMonitor(monitor, acMode, batteryMode) {
         acVrr: null,
         batteryVrr: null,
         lowBatteryVrr: null,
-        brightnessMemory: false
+        brightnessMemory: false,
+        lowBatteryBrightnessCap: 0
     }
 }
 
@@ -387,13 +447,25 @@ function reconcileConfiguration(container, liveMonitors, modeHelpers, options) {
     var threshold = parseThreshold(container)
     var rawList = parseMonitorList(container)
     var changes = []
+    var prunedVirtual = false
+    var filteredRaw = []
+    for (var ri = 0; ri < rawList.length; ri++) {
+        var re = rawList[ri]
+        if (/^FALLBACK$/i.test(trimStr(re.name)) || /^FALLBACK$/i.test(trimStr(re.id))) {
+            changes.push("Removed synthetic virtual output entry: " + (re.name || re.id))
+            prunedVirtual = true
+            continue
+        }
+        filteredRaw.push(re)
+    }
+    rawList = filteredRaw
 
     if (!hasDiscovered) {
         return {
             entries: rawList,
             byId: {},
             threshold: threshold,
-            needsPersist: false,
+            needsPersist: prunedVirtual,
             changes: changes
         }
     }
@@ -401,7 +473,7 @@ function reconcileConfiguration(container, liveMonitors, modeHelpers, options) {
     var matchRes = matchMonitors(rawList, liveMonitors)
     var entries = matchRes.entries
     var byId = matchRes.byId
-    var needsPersist = matchRes.changed
+    var needsPersist = matchRes.changed || prunedVirtual
 
     for (var i = 0; i < entries.length; i++) {
         var mon = entries[i]
@@ -523,25 +595,179 @@ function targetForTier(entry, tier) {
     return { mode: trimStr(entry.batteryMode), vrr: coerceVrr(entry.batteryVrr) }
 }
 
-function effectiveTarget(entry, tier, override) {
+function isOverrideActive(override, tier, nowMs) {
+    if (!override || trimStr(override.mode) === "") return false
+    var expiresAt = Number(override.expiresAt) || 0
+    if (expiresAt > 0) {
+        var now = (nowMs === undefined || nowMs === null) ? Date.now() : Number(nowMs)
+        return now < expiresAt
+    }
+    return override.tier === tier
+}
+
+function nextOverrideExpiryMs(overridesMap, nowMs) {
+    if (!overridesMap || typeof overridesMap !== "object") return -1
+    var now = (nowMs === undefined || nowMs === null) ? Date.now() : Number(nowMs)
+    var earliest = Infinity
+    var keys = Object.keys(overridesMap)
+    for (var i = 0; i < keys.length; i++) {
+        var ov = overridesMap[keys[i]]
+        if (!ov) continue
+        var exp = Number(ov.expiresAt) || 0
+        if (exp <= 0) continue
+        var remaining = exp - now
+        if (remaining <= 0) return 0
+        if (remaining < earliest) earliest = remaining
+    }
+    return earliest === Infinity ? -1 : earliest
+}
+
+function formatExpiryClock(expiresAtMs) {
+    var ms = Number(expiresAtMs) || 0
+    if (ms <= 0) return ""
+    var d = new Date(ms)
+    if (isNaN(d.getTime())) return ""
+    var hh = d.getHours()
+    var mm = d.getMinutes()
+    return (hh < 10 ? "0" : "") + hh + ":" + (mm < 10 ? "0" : "") + mm
+}
+
+function effectiveTarget(entry, tier, override, options) {
     var base = targetForTier(entry, tier)
-    if (override && override.tier === tier && trimStr(override.mode) !== "") {
+    var opts = (options && typeof options === "object") ? options : {}
+    var nowMs = opts.nowMs
+
+    // 1. Manual override (highest precedence)
+    if (isOverrideActive(override, tier, nowMs)) {
+        var ovVrr = override.vrr !== undefined ? coerceVrr(override.vrr) : base.vrr
         return {
             mode: trimStr(override.mode),
-            vrr: base.vrr,
-            overridden: true
+            vrr: ovVrr !== null ? ovVrr : base.vrr,
+            overridden: true,
+            source: "manual"
         }
     }
+
+    // 2. Fullscreen / Game smart boost
+    var fs = opts.fullscreenBoost
+    if (fs && trimStr(fs.mode) !== "") {
+        var fsVrr = coerceVrr(fs.vrr)
+        return {
+            mode: trimStr(fs.mode),
+            vrr: fsVrr !== null ? fsVrr : base.vrr,
+            overridden: false,
+            source: "fullscreen"
+        }
+    }
+
+    // 3. Active preset profile lock
+    var lock = opts.presetLock
+    if (lock && trimStr(lock.mode) !== "") {
+        var lockVrr = coerceVrr(lock.vrr)
+        return {
+            mode: trimStr(lock.mode),
+            vrr: lockVrr !== null ? lockVrr : base.vrr,
+            overridden: false,
+            source: "preset"
+        }
+    }
+
+    // 4. Power tier default
     return {
         mode: base.mode,
         vrr: base.vrr,
-        overridden: false
+        overridden: false,
+        source: "tier"
     }
 }
 
-function overrideSurvivesTierChange(entry, oldTier, newTier) {
+function overrideSurvivesTierChange(entry, oldTier, newTier, override) {
+    if (override && (Number(override.expiresAt) || 0) > 0) {
+        return true
+    }
     if (powerSource(oldTier) !== powerSource(newTier)) return false
     return !entry || trimStr(entry.lowBatteryMode) === ""
+}
+
+// ---- Fullscreen / Game smart boost detection ----
+
+function sanitizeFullscreenBoost(val) {
+    var s = trimStr(val).toLowerCase()
+    return VALID_FULLSCREEN_BOOST_MODES.indexOf(s) >= 0 ? s : "off"
+}
+
+function isGameClient(client) {
+    if (!client || typeof client !== "object") return false
+    var ct = trimStr(client.contentType).toLowerCase()
+    if (ct === "game") return true
+    if (client.tearingHint === true) return true
+    var cls = trimStr(client["class"] || client.wmClass || client.initialClass)
+    if (cls !== "" && GAME_CLASS_RE.test(cls)) return true
+    return false
+}
+
+function detectFullscreenBoostMonitors(toplevels, monitors, mode) {
+    var result = {}
+    var boostMode = sanitizeFullscreenBoost(mode)
+    if (boostMode === "off") return result
+    var topList = Array.isArray(toplevels) ? toplevels : []
+    var monList = Array.isArray(monitors) ? monitors : []
+    if (topList.length === 0 || monList.length === 0) return result
+
+    // Map active workspace id & name -> monitor name
+    var monByWsId = {}
+    var monByWsName = {}
+    var monById = {}
+    for (var m = 0; m < monList.length; m++) {
+        var mon = monList[m]
+        if (!mon || mon.disabled === true || !mon.name) continue
+        if (mon.id !== undefined && mon.id !== null) monById[String(mon.id)] = String(mon.name)
+        if (mon.activeWorkspace) {
+            if (mon.activeWorkspace.id !== undefined && mon.activeWorkspace.id !== null && mon.activeWorkspace.id > 0) {
+                monByWsId[String(mon.activeWorkspace.id)] = String(mon.name)
+            }
+            if (mon.activeWorkspace.name) {
+                monByWsName[String(mon.activeWorkspace.name)] = String(mon.name)
+            }
+        }
+        if (mon.specialWorkspace && mon.specialWorkspace.name) {
+            monByWsName[String(mon.specialWorkspace.name)] = String(mon.name)
+        }
+    }
+
+    for (var i = 0; i < topList.length; i++) {
+        var tl = topList[i]
+        if (!tl || typeof tl !== "object") continue
+        // Normalize both Quickshell toplevel ({ lastIpcObject, workspace }) and raw hyprctl client JSON
+        var ipc = (tl.lastIpcObject && typeof tl.lastIpcObject === "object") ? tl.lastIpcObject : tl
+        var fsFlag = Number(ipc.fullscreen) || 0
+        // Bit 2 (value 2) is real fullscreen (excludes maximized bit 1)
+        if ((fsFlag & 2) === 0) continue
+
+        var game = isGameClient(ipc)
+        if (boostMode === "games" && !game) continue
+
+        var ws = tl.workspace || ipc.workspace || null
+        var targetMonName = ""
+        if (ws) {
+            if (ws.name && monByWsName[String(ws.name)]) {
+                targetMonName = monByWsName[String(ws.name)]
+            } else if (ws.id !== undefined && ws.id !== null && monByWsId[String(ws.id)]) {
+                targetMonName = monByWsId[String(ws.id)]
+            }
+        }
+        if (targetMonName === "" && ipc.monitor !== undefined && ipc.monitor !== null) {
+            targetMonName = monById[String(ipc.monitor)] || ""
+        }
+        if (targetMonName === "") continue
+
+        result[targetMonName] = {
+            title: trimStr(ipc.title),
+            wmClass: trimStr(ipc["class"] || ipc.wmClass || ipc.initialClass),
+            isGame: game
+        }
+    }
+    return result
 }
 
 // ---- Refresh-rate stepping, toggling, and feedback formatting ----
@@ -719,12 +945,78 @@ function buildMonitorLua(output, mode, vrr) {
     return lua + " })"
 }
 
+function buildDiagnostics(ctx) {
+    var data = (ctx && typeof ctx === "object") ? ctx : {}
+    var entries = Array.isArray(data.configuredMonitors) ? data.configuredMonitors : []
+    var matchedById = (data.matchedLiveById && typeof data.matchedLiveById === "object") ? data.matchedLiveById : {}
+    var failedBrightness = (data.failedBrightness && typeof data.failedBrightness === "object") ? data.failedBrightness : {}
+    var overrides = (data.manualOverrides && typeof data.manualOverrides === "object") ? data.manualOverrides : {}
+    var fsMap = (data.fullscreenBoostByMonitor && typeof data.fullscreenBoostByMonitor === "object") ? data.fullscreenBoostByMonitor : {}
+    var nowMs = (data.nowMs === undefined || data.nowMs === null) ? Date.now() : Number(data.nowMs)
+
+    var monitorsOut = []
+    for (var i = 0; i < entries.length; i++) {
+        var conf = entries[i]
+        var live = matchedById[conf.id] || null
+        var hasEdid = hasIdentity(conf)
+        var weak = isWeakSerial(conf.serial)
+        var identityQuality = hasEdid ? (weak ? "weak-serial" : "strong") : "connector-only"
+        var monName = live ? trimStr(live.name) : trimStr(conf.name)
+        var isBuiltIn = /^(eDP|LVDS|DSI)(-\d+)?$/i.test(monName)
+        var hd = (live && live.hardwareDetails && typeof live.hardwareDetails === "object") ? live.hardwareDetails : null
+        var ov = overrides[conf.id] || null
+        var ovActive = ov && isOverrideActive(ov, data.powerTier, nowMs)
+
+        monitorsOut.push({
+            id: conf.id,
+            connector: monName,
+            connected: live !== null,
+            builtIn: isBuiltIn,
+            enabled: conf.enabled !== false,
+            identityQuality: identityQuality,
+            make: conf.make,
+            model: conf.model,
+            serial: conf.serial,
+            weakSerial: weak,
+            vrrCapable: hd && typeof hd.vrrCapable === "boolean" ? hd.vrrCapable : null,
+            vrrActive: live && typeof live.vrr === "boolean" ? live.vrr : null,
+            brightnessBackend: isBuiltIn ? "backlight" : "ddc",
+            brightnessMemory: conf.brightnessMemory === true,
+            brightnessLockedOut: Boolean(failedBrightness[conf.id]),
+            lowBatteryBrightnessCap: sanitizeBrightnessCap(conf.lowBatteryBrightnessCap),
+            overrideActive: Boolean(ovActive),
+            fullscreenBoostActive: Boolean(monName && fsMap[monName])
+        })
+    }
+
+    return {
+        tier: trimStr(data.powerTier) || "ac",
+        uiAttached: Boolean(data.uiAttached),
+        configLoaded: Boolean(data.configLoaded),
+        configValid: Boolean(data.configValid),
+        lowBatteryThreshold: sanitizeThreshold(data.lowBatteryThreshold),
+        fullscreenBoost: sanitizeFullscreenBoost(data.fullscreenBoost),
+        nightlightAuto: sanitizeNightlightAuto(data.nightlightAuto),
+        presetCount: Array.isArray(data.presets) ? data.presets.length : 0,
+        activePreset: trimStr(data.activePresetName),
+        presetLock: trimStr(data.presetLockName),
+        monitors: monitorsOut
+    }
+}
+
 if (typeof module !== "undefined") {
     module.exports = {
         LOW_BATTERY_HYSTERESIS: LOW_BATTERY_HYSTERESIS,
         DEFAULT_LOW_BATTERY_THRESHOLD: DEFAULT_LOW_BATTERY_THRESHOLD,
+        LOW_BATTERY_THRESHOLD_PRESETS: LOW_BATTERY_THRESHOLD_PRESETS,
+        LOW_BATTERY_BRIGHTNESS_CAPS: LOW_BATTERY_BRIGHTNESS_CAPS,
         RATE_TOLERANCE_HZ: RATE_TOLERANCE_HZ,
         VALID_FEEDBACK_MODES: VALID_FEEDBACK_MODES,
+        VALID_FULLSCREEN_BOOST_MODES: VALID_FULLSCREEN_BOOST_MODES,
+        VALID_NIGHTLIGHT_MODES: VALID_NIGHTLIGHT_MODES,
+        FULLSCREEN_BOOST_OPTIONS: FULLSCREEN_BOOST_OPTIONS,
+        OVERRIDE_DURATION_OPTIONS: OVERRIDE_DURATION_OPTIONS,
+        NIGHTLIGHT_AUTO_OPTIONS: NIGHTLIGHT_AUTO_OPTIONS,
         VRR_OPTIONS: VRR_OPTIONS,
         isWeakSerial: isWeakSerial,
         identityOf: identityOf,
@@ -734,6 +1026,10 @@ if (typeof module !== "undefined") {
         coerceVrr: coerceVrr,
         vrrLabel: vrrLabel,
         vrrShortLabel: vrrShortLabel,
+        sanitizeBrightnessCap: sanitizeBrightnessCap,
+        sanitizeNightlightAuto: sanitizeNightlightAuto,
+        sanitizeNightlightTemp: sanitizeNightlightTemp,
+        sanitizeTab: sanitizeTab,
         cloneEntry: cloneEntry,
         normalizeEntry: normalizeEntry,
         entryEquals: entryEquals,
@@ -748,9 +1044,15 @@ if (typeof module !== "undefined") {
         resolvePowerTier: resolvePowerTier,
         powerSource: powerSource,
         targetForTier: targetForTier,
+        isOverrideActive: isOverrideActive,
+        nextOverrideExpiryMs: nextOverrideExpiryMs,
+        formatExpiryClock: formatExpiryClock,
         effectiveTarget: effectiveTarget,
         overrideSurvivesTierChange: overrideSurvivesTierChange,
         sanitizeFeedback: sanitizeFeedback,
+        sanitizeFullscreenBoost: sanitizeFullscreenBoost,
+        isGameClient: isGameClient,
+        detectFullscreenBoostMonitors: detectFullscreenBoostMonitors,
         parseModeSimple: parseModeSimple,
         formatRateValue: formatRateValue,
         stepRate: stepRate,
@@ -762,6 +1064,7 @@ if (typeof module !== "undefined") {
         formatSwitchReport: formatSwitchReport,
         formatOsdReport: formatOsdReport,
         escapeLuaString: escapeLuaString,
-        buildMonitorLua: buildMonitorLua
+        buildMonitorLua: buildMonitorLua,
+        buildDiagnostics: buildDiagnostics
     }
 }

@@ -21,7 +21,8 @@ Column {
     property var activeLiveMonitor: null
     property var editModeList: []
     property int lowBatteryThreshold: ProfileModel.DEFAULT_LOW_BATTERY_THRESHOLD
-    property var lowBatteryThresholdPresets: [15, 20, 30, 40, 50]
+    property var lowBatteryThresholdPresets: ProfileModel.LOW_BATTERY_THRESHOLD_PRESETS
+    property var lowBatteryBrightnessCaps: ProfileModel.LOW_BATTERY_BRIGHTNESS_CAPS
 
     property bool cursorActive: false
     property string focusSection: ""
@@ -30,6 +31,7 @@ Column {
     signal modeSelected(string mode)
     signal vrrSelected(var vrrValue)
     signal thresholdSelected(int percent)
+    signal brightnessCapSelected(int capPercent)
     signal hoveredItem(string section, int index)
     signal cursorItemFocused(Item item)
 
@@ -268,6 +270,73 @@ Column {
                 onHasCursorChanged: if (hasCursor) root.cursorItemFocused(threshPill)
                 onHovered: function(h) { if (h) root.hoveredItem("threshold", index) }
                 onClicked: root.thresholdSelected(modelData)
+            }
+        }
+    }
+
+    Item {
+        visible: root.editingProfileKey === "lowBattery"
+        width: parent.width
+        implicitHeight: Math.max(capHeader.implicitHeight, capValueText.implicitHeight)
+
+        PanelSectionHeader {
+            id: capHeader
+            text: "ECO BRIGHTNESS CAP"
+            foreground: root.fg
+            fontFamily: root.uiFontFamily
+            anchors.left: parent.left
+            anchors.verticalCenter: parent.verticalCenter
+        }
+
+        Text {
+            id: capValueText
+            textFormat: Text.PlainText
+            text: {
+                var c = root.activeConfiguredMonitor ? ProfileModel.sanitizeBrightnessCap(root.activeConfiguredMonitor.lowBatteryBrightnessCap) : 0
+                return c > 0 ? ("≤ " + c + "%") : "Off"
+            }
+            color: root.dimFg
+            font.family: root.uiFontFamily
+            font.pixelSize: Style.font.caption
+            font.bold: true
+            anchors.right: parent.right
+            anchors.rightMargin: Style.space(6)
+            anchors.verticalCenter: parent.verticalCenter
+        }
+    }
+
+    Grid {
+        id: capGrid
+        visible: root.editingProfileKey === "lowBattery"
+        width: parent.width
+        columns: Math.max(1, root.lowBatteryBrightnessCaps.length)
+        spacing: Style.spacing.xs
+
+        readonly property real cellWidth: (width - spacing * (columns - 1)) / columns
+
+        Repeater {
+            model: root.lowBatteryBrightnessCaps
+
+            Button {
+                id: capPill
+                required property int modelData
+                required property int index
+
+                width: capGrid.cellWidth
+                text: modelData > 0 ? (modelData + "%") : "Off"
+                fontSize: Style.font.caption
+                foreground: root.fg
+                fontFamily: root.uiFontFamily
+                horizontalPadding: Style.spacing.sm
+                verticalPadding: Style.spacing.controlPaddingY
+                bordered: true
+                active: (root.activeConfiguredMonitor
+                    ? ProfileModel.sanitizeBrightnessCap(root.activeConfiguredMonitor.lowBatteryBrightnessCap)
+                    : 0) === modelData
+                hasCursor: root.cursorActive && root.focusSection === "brightnessCap" && root.selectedIndex === index
+                onHasCursorChanged: if (hasCursor) root.cursorItemFocused(capPill)
+                onHovered: function(h) { if (h) root.hoveredItem("brightnessCap", index) }
+                onClicked: root.brightnessCapSelected(modelData)
             }
         }
     }

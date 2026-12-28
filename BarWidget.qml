@@ -3,7 +3,6 @@ import QtQuick
 import QtQuick.Controls
 
 import Quickshell
-import Quickshell.Io
 import Quickshell.Services.UPower
 
 import qs.Ui
@@ -12,6 +11,8 @@ import qs.Commons as Commons
 import "DisplayModel.js" as DisplayModel
 import "ProfileModel.js" as ProfileModel
 import "PresetModel.js" as PresetModel
+import "NavigationModel.js" as NavModel
+import "DimModel.js" as DimModel
 
 Panel {
     id: root
@@ -32,15 +33,26 @@ Panel {
     property int lowBatteryThreshold: ProfileModel.DEFAULT_LOW_BATTERY_THRESHOLD
     property bool hasDiscoveredMonitors: false
     property var pluginService: null
+    property bool useFallbackDisplayController: false
 
     // Sub-views: "main", "editMode", "addMonitor", "selectResolution", "presets", "preferences"
     property string currentView: "main"
+    // Two-tab main view: "display" | "layout"
+    property string activeTab: "display"
+    property bool linkBrightness: false
+    property real pendingLiveBrightness: -1
+    property real pendingNightlightTemp: -1
     // When editing mode: "ac", "battery", or "lowBattery"
     property string editingProfileKey: ""
 
     // Presets & UX shortcut state
     property string presetNameInput: ""
+    property bool saveDisableInternal: false
+    property bool saveLockProfile: false
     property string presetStatusMessage: ""
+    property string pendingDeletePresetName: ""
+    property string renamingPresetName: ""
+    property string renameInput: ""
     property real wheelAccumulator: 0
     property bool presetInputFocused: false
 
@@ -48,6 +60,7 @@ Panel {
     property string preChangeMode: ""
     property string revertMonitorId: ""
     property string revertMonitorName: ""
+    property var pendingResolutionModes: null
     property int revertCountdown: 15
     property bool awaitingRevertConfirmation: false
 
@@ -56,21 +69,126 @@ Panel {
     property string focusSection: ""
     property int selectedIndex: 0
 
-    // Text size slider state (curated notches in px matching omarchy-display-text-size)
-    readonly property var textSizeStops: [9, 10, 11, 12, 14, 16, 20]
-    property int textSizePreviewIndex: -1
-    property int pendingTextSize: -1
-    property bool reflowingText: false
-
     // Scale presets matching omarchy-hyprland-monitor-scaling
     readonly property var scalePresets: ["1", "1.25", "1.6", "2", "3", "4"]
 
-    // Sequential queue for Omarchy monitor CLI actions (scale, layout, mirror, rotate)
-    property var queuedActions: []
-    property bool awaitingFreshDiscovery: false
-    readonly property bool actionBusy: actionProc.running || queuedActions.length > 0 || awaitingFreshDiscovery
-    property var pendingRects: null
-    property string pendingMirror: ""
+    // Delegated sequential Omarchy monitor CLI & text-size controller
+    LayoutActionController {
+        id: layoutActions
+        onDiscoveryRequested: root.triggerMonitorDiscovery()
+        onActionFailed: function(label, error) {
+            root.svc("showManualOsd", label + " failed", "󰀦")
+        }
+    }
+
+    readonly property var textSizeStops: layoutActions.textSizeStops
+    readonly property bool reflowingText: layoutActions.reflowingText
+    readonly property bool actionBusy: layoutActions.busy || (root.pluginService ? Boolean(root.pluginService.layoutActionBusy) : false)
+    readonly property var pendingRects: layoutActions.pendingRects
+    readonly property string pendingMirror: layoutActions.pendingMirror
+    readonly property string actionErrorMessage: layoutActions.actionErrorMessage !== ""
+        ? layoutActions.actionErrorMessage
+        : (root.pluginService ? String(root.pluginService.layoutActionError || "") : "")
+
+    // First-party Omarchy Night Light service handle (if available)
+    readonly property var nightlightService: (root.bar && root.bar.shell && typeof root.bar.shell.serviceFor === "function")
+        ? root.bar.shell.serviceFor("nightlight")
+        : null
+    readonly property bool nightlightEnabled: root.nightlightService ? Boolean(root.nightlightService.enabled) : false
+    readonly property string nightlightAuto: root.pluginService
+        ? String(root.pluginService.nightlightAuto || "off")
+        : ProfileModel.sanitizeNightlightAuto(root.setting("nightlightAuto", "off"))
+    readonly property int nightlightTemp: root.pluginService
+        ? Number(root.pluginService.nightlightTemp || 4000)
+        : 4000
+
+    readonly property bool cursorEdgeCrossing: root.pluginService
+        ? Boolean(root.pluginService.cursorEdgeCrossing)
+        : (root.setting("cursorEdgeCrossing", false) === true)
+    readonly property bool verticalOrientationRules: root.pluginService
+        ? Boolean(root.pluginService.verticalOrientationRules)
+        : (root.setting("verticalOrientationRules", true) !== false)
+    readonly property bool verticalWallpaper: root.pluginService
+        ? Boolean(root.pluginService.verticalWallpaper)
+        : (root.setting("verticalWallpaper", false) === true)
+    readonly property string verticalWallpaperFolder: root.pluginService
+        ? String(root.pluginService.verticalWallpaperFolder || "")
+        : ""
+    readonly property int verticalWallpaperCount: root.pluginService
+        ? Number(root.pluginService.verticalWallpaperCount || 0)
+        : 0
+    readonly property bool autoIdentifyOnOpen: root.pluginService
+        ? Boolean(root.pluginService.autoIdentifyOnOpen)
+        : (root.setting("autoIdentifyOnOpen", false) === true)
+    readonly property bool inactiveDimEnabled: root.pluginService
+        ? Boolean(root.pluginService.inactiveDimEnabled)
+        : (root.setting("inactiveDimEnabled", false) === true)
+    readonly property int inactiveDimMinutes: root.pluginService
+        ? Number(root.pluginService.inactiveDimMinutes || DimModel.DEFAULT_DIM_MINUTES)
+        : DimModel.sanitizeDimMinutes(root.setting("inactiveDimMinutes", DimModel.DEFAULT_DIM_MINUTES))
+    readonly property int inactiveDimLevel: root.pluginService
+        ? Number(root.pluginService.inactiveDimLevel || DimModel.DEFAULT_DIM_LEVEL)
+        : DimModel.sanitizeDimLevel(root.setting("inactiveDimLevel", DimModel.DEFAULT_DIM_LEVEL))
+
+    readonly property var liveBrightnessByMonitor: root.pluginService
+        ? (root.pluginService.liveBrightnessByMonitor || ({}))
+        : ({})
+    readonly property var activeBrightnessVal: root.activeLiveMonitor
+        ? root.liveBrightnessByMonitor[root.activeLiveMonitor.name]
+        : null
+    readonly property bool brightnessAvailable: typeof root.activeBrightnessVal === "number"
+    readonly property int brightnessPercent: root.brightnessAvailable ? Math.round(root.activeBrightnessVal) : 0
+    readonly property int readableBrightnessCount: {
+        var map = root.liveBrightnessByMonitor || {}
+        var count = 0
+        for (let k in map) {
+            if (typeof map[k] === "number") count++
+        }
+        return count
+    }
+    readonly property bool canLinkBrightness: root.brightnessAvailable && root.readableBrightnessCount > 1
+
+    readonly property var monitorNumbers: root.pluginService
+        ? (root.pluginService.monitorNumbers || ({}))
+        : DisplayModel.numberMonitors(root.liveMonitors).byName
+    readonly property var projectionInfo: root.pluginService
+        ? (root.pluginService.projectionInfo || DisplayModel.projectionState(root.allLiveMonitors))
+        : DisplayModel.projectionState(root.allLiveMonitors)
+    readonly property var allLiveMonitors: (root.pluginService && root.pluginService.allLiveMonitors)
+        ? root.pluginService.allLiveMonitors
+        : root.liveMonitors
+    readonly property var screenActionsList: [
+        { id: "identify", label: "Identify", icon: "󰋼" },
+        { id: "window", label: "Send window", icon: "󰖲" },
+        { id: "workspace", label: "Move WS", icon: "󰕮" }
+    ]
+
+    // One-shot non-repeating debounce timers for smooth slider dragging.
+    Timer {
+        id: brightnessDragDebounce
+        interval: 120
+        repeat: false
+        onTriggered: {
+            if (root.pendingLiveBrightness >= 0 && root.activeLiveMonitor) {
+                let v = root.pendingLiveBrightness
+                root.pendingLiveBrightness = -1
+                root.svc("setLiveBrightness", root.activeLiveMonitor.name, v, root.linkBrightness)
+            }
+        }
+    }
+
+    Timer {
+        id: nightlightTempDebounce
+        interval: 120
+        repeat: false
+        onTriggered: {
+            if (root.pendingNightlightTemp >= 0) {
+                let v = root.pendingNightlightTemp
+                root.pendingNightlightTemp = -1
+                root.svc("setNightlightTemp", v)
+            }
+        }
+    }
 
     // Rotate context menu state
     property string rotateMenuName: ""
@@ -96,25 +214,6 @@ Panel {
             root.revertCountdown--
             if (root.revertCountdown <= 0) {
                 root.revertResolution()
-            }
-        }
-    }
-
-    // Clears hover suppression briefly after a text-size reflow lands.
-    Timer {
-        id: reflowSettle
-        interval: 300
-        repeat: false
-        onTriggered: root.reflowingText = false
-    }
-
-    Connections {
-        target: Style
-        function onFontBaseSizeChanged() {
-            root.markReflowing()
-            if (root.textSizePreviewIndex >= 0 &&
-                root.nearestTextStop(Style.font.baseSize) === root.textSizePreviewIndex) {
-                root.textSizePreviewIndex = -1
             }
         }
     }
@@ -151,12 +250,27 @@ Panel {
         return null
     }
 
+    // Shared DisplayController owned by Service.qml; lazy fallback only when Service is unavailable
+    Loader {
+        id: fallbackDisplayLoader
+        active: root.useFallbackDisplayController
+        sourceComponent: DisplayController {}
+    }
+
+    readonly property var displayController: root.pluginService
+        ? root.pluginService.displayController
+        : fallbackDisplayLoader.item
+
+    readonly property var liveMonitors: root.displayController
+        ? (root.displayController.monitors || [])
+        : []
+
     readonly property var activeLiveMonitor: {
-        var _m = displayController.monitors
+        var _m = root.liveMonitors
         if (activeMonitorId !== "" && matchedLiveById[activeMonitorId]) {
             return matchedLiveById[activeMonitorId]
         }
-        return activeMonitorName !== "" ? displayController.findMonitor(activeMonitorName) : null
+        return activeMonitorName !== "" ? root.findLiveMonitor(activeMonitorName) : null
     }
 
     readonly property var activeManualOverride: {
@@ -164,36 +278,87 @@ Panel {
             return null
         }
         var ov = root.pluginService.manualOverrides[activeMonitorId]
-        if (!ov || ov.tier !== root.activePowerTier) return null
+        if (!ov || !ProfileModel.isOverrideActive(ov, root.activePowerTier, Date.now())) return null
         return ov
     }
 
     readonly property bool hasActiveManualOverride: activeManualOverride !== null
 
+    readonly property var activeFullscreenBoostInfo: {
+        if (!root.pluginService || !root.pluginService.fullscreenBoostByMonitor || activeMonitorName === "") {
+            return null
+        }
+        return root.pluginService.fullscreenBoostByMonitor[activeMonitorName] || null
+    }
+
+    readonly property string activePresetLockName: {
+        if (!root.pluginService || !root.pluginService.presetProfileLock || activeMonitorId === "") {
+            return ""
+        }
+        var lock = root.pluginService.presetProfileLock
+        if (!lock.presetName || !lock.byEntryId || !lock.byEntryId[activeMonitorId]) return ""
+        return String(lock.presetName)
+    }
+
+    readonly property bool isAutoSwitchPaused: {
+        if (!configuredMonitors || configuredMonitors.length === 0) return false
+        var connectedCount = 0
+        var enabledConnectedCount = 0
+        var enabledTotalCount = 0
+        for (let i = 0; i < configuredMonitors.length; i++) {
+            let cm = configuredMonitors[i]
+            if (cm.enabled) enabledTotalCount++
+            if (matchedLiveById[cm.id]) {
+                connectedCount++
+                if (cm.enabled) enabledConnectedCount++
+            }
+        }
+        return connectedCount > 0 ? (enabledConnectedCount === 0) : (enabledTotalCount === 0)
+    }
+
+    readonly property bool isLowBatteryTier: root.activePowerTier === "lowBattery"
+
+    readonly property bool hasAnyOverrideOrBoost: {
+        if (!root.pluginService) return false
+        var now = Date.now()
+        var ovMap = root.pluginService.manualOverrides || {}
+        var fsMap = root.pluginService.fullscreenBoostByMonitor || {}
+        var lockMap = (root.pluginService.presetProfileLock && root.pluginService.presetProfileLock.byEntryId) || {}
+        for (let i = 0; i < configuredMonitors.length; i++) {
+            let cm = configuredMonitors[i]
+            let live = matchedLiveById[cm.id]
+            if (!live) continue
+            if (ovMap[cm.id] && ProfileModel.isOverrideActive(ovMap[cm.id], root.activePowerTier, now)) return true
+            if (fsMap[live.name]) return true
+            if (lockMap[cm.id]) return true
+        }
+        return false
+    }
+
     readonly property bool isActiveConnected: activeLiveMonitor !== null
 
     readonly property string activeCurrentMode: {
-        var _m = displayController.monitors
-        return displayController.currentMode(activeLiveMonitor)
+        var _m = root.liveMonitors
+        return DisplayModel.currentMode(activeLiveMonitor)
     }
 
     readonly property var activeRefreshModes: {
-        var _m = displayController.monitors
+        var _m = root.liveMonitors
         if (!activeLiveMonitor) return []
-        var curModes = displayController.modesForCurrentResolution(activeLiveMonitor)
+        var curModes = DisplayModel.modesForCurrentResolution(activeLiveMonitor)
         return curModes.slice().sort(function(a, b) {
             return a.parsed.refreshRate - b.parsed.refreshRate
         }).map(function(m) { return m.raw })
     }
 
     readonly property var activeResolutions: {
-        var _m = displayController.monitors
+        var _m = root.liveMonitors
         if (!activeLiveMonitor) return []
-        return displayController.availableResolutions(activeLiveMonitor)
+        return DisplayModel.availableResolutions(activeLiveMonitor)
     }
 
     readonly property var activeResolutionPills: {
-        var _m = displayController.monitors
+        var _m = root.liveMonitors
         if (!activeLiveMonitor) return []
         return DisplayModel.resolutionOptions(
             activeLiveMonitor.availableModes,
@@ -203,7 +368,7 @@ Panel {
     }
 
     readonly property var activeScales: {
-        var _m = displayController.monitors
+        var _m = root.liveMonitors
         if (!activeLiveMonitor) return []
         return DisplayModel.availableScales(
             scalePresets,
@@ -213,7 +378,7 @@ Panel {
     }
 
     readonly property int activeScaleIndex: {
-        var _m = displayController.monitors
+        var _m = root.liveMonitors
         if (!activeLiveMonitor) return -1
         return DisplayModel.matchingScaleIndex(
             activeScales,
@@ -224,9 +389,9 @@ Panel {
     }
 
     readonly property var editModeList: {
-        var _m = displayController.monitors
+        var _m = root.liveMonitors
         if (!activeLiveMonitor) return []
-        var curModes = displayController.modesForCurrentResolution(activeLiveMonitor)
+        var curModes = DisplayModel.modesForCurrentResolution(activeLiveMonitor)
         var base = curModes.length > 0
             ? curModes.map(function(m) { return m.raw })
             : (activeLiveMonitor.availableModes || [])
@@ -236,10 +401,10 @@ Panel {
         return base
     }
 
-    readonly property var lowBatteryThresholdPresets: [15, 20, 30, 40, 50]
+    readonly property var lowBatteryThresholdPresets: ProfileModel.LOW_BATTERY_THRESHOLD_PRESETS
 
     readonly property var unconfiguredDiscoveredMonitors: {
-        var _m = displayController.monitors
+        var _m = root.liveMonitors
         var _c = configuredMonitors
         var res = ProfileModel.matchMonitors(_c, _m)
         return res.unmatched
@@ -248,7 +413,7 @@ Panel {
     // ---- Layout & Mirror derived state ----
 
     readonly property var layoutDisplays: {
-        var list = displayController.monitors || []
+        var list = root.liveMonitors
         if (pendingMirror !== "on") return list
         var internal = ""
         for (let i = 0; i < list.length; i++) {
@@ -297,7 +462,7 @@ Panel {
     }
 
     readonly property bool mirroredNow: {
-        var list = displayController.monitors || []
+        var list = root.liveMonitors
         for (let i = 0; i < list.length; i++) {
             if (list[i] && list[i].mirrorOf && list[i].mirrorOf !== "none") return true
         }
@@ -307,7 +472,7 @@ Panel {
     readonly property bool mirrorEnabled: pendingMirror !== "" ? pendingMirror === "on" : mirroredNow
 
     readonly property bool mirrorAvailable: {
-        var list = displayController.monitors || []
+        var list = root.liveMonitors
         var hasInternal = false
         var hasExternal = false
         for (let i = 0; i < list.length; i++) {
@@ -323,7 +488,7 @@ Panel {
     readonly property var mirrorModes: ["mirror", "extend"]
 
     readonly property int rotateMenuTransform: {
-        var list = displayController.monitors || []
+        var list = root.liveMonitors
         for (let i = 0; i < list.length; i++) {
             if (list[i] && list[i].name === rotateMenuName) return Number(list[i].transform) || 0
         }
@@ -351,6 +516,18 @@ Panel {
         ? String(root.pluginService.switchFeedback || "off")
         : ProfileModel.sanitizeFeedback(root.setting("switchFeedback", "off"))
 
+    readonly property string fullscreenBoost: root.pluginService
+        ? String(root.pluginService.fullscreenBoost || "off")
+        : ProfileModel.sanitizeFullscreenBoost(root.setting("fullscreenBoost", "off"))
+
+    readonly property var fullscreenBoostVrr: root.pluginService
+        ? root.pluginService.fullscreenBoostVrr
+        : (root.setting("fullscreenBoostVrr", 3))
+
+    readonly property bool fullscreenBoostOnBattery: root.pluginService
+        ? Boolean(root.pluginService.fullscreenBoostOnBattery)
+        : (root.setting("fullscreenBoostOnBattery", true) !== false)
+
     readonly property var presetsList: root.pluginService
         ? (root.pluginService.presets || [])
         : PresetModel.parsePresetList(root.settings)
@@ -359,7 +536,30 @@ Panel {
         if (root.pluginService && Array.isArray(root.pluginService.liveMonitors) && root.pluginService.liveMonitors.length > 0) {
             return root.pluginService.liveMonitors
         }
-        return displayController.monitors || []
+        return root.liveMonitors
+    }
+
+    readonly property var allLiveForPresets: {
+        if (root.pluginService && Array.isArray(root.pluginService.allLiveMonitors) && root.pluginService.allLiveMonitors.length > 0) {
+            return root.pluginService.allLiveMonitors
+        }
+        if (root.displayController && Array.isArray(root.displayController.allMonitors) && root.displayController.allMonitors.length > 0) {
+            return root.displayController.allMonitors
+        }
+        return root.liveForPresets
+    }
+
+    readonly property bool canCaptureExternalOnly: {
+        var list = root.allLiveForPresets || []
+        var hasBuiltIn = false
+        var hasExternal = false
+        for (let i = 0; i < list.length; i++) {
+            let m = list[i]
+            if (!m) continue
+            if (PresetModel.isBuiltInName(m.name)) hasBuiltIn = true
+            else if (m.disabled !== true) hasExternal = true
+        }
+        return hasBuiltIn && hasExternal
     }
 
     readonly property bool mirroredForPresets: root.pluginService
@@ -370,7 +570,7 @@ Panel {
         var out = []
         var list = root.presetsList || []
         for (let i = 0; i < list.length; i++) {
-            if (PresetModel.resolvePreset(list[i], root.liveForPresets, ProfileModel.matchMonitors).exact) {
+            if (PresetModel.resolvePreset(list[i], root.allLiveForPresets, ProfileModel.matchMonitors).exact) {
                 out.push(list[i])
             }
         }
@@ -378,7 +578,7 @@ Panel {
     }
 
     readonly property string activePresetName:
-        PresetModel.activePresetName(root.presetsList, root.liveForPresets, root.mirroredForPresets, ProfileModel.matchMonitors)
+        PresetModel.activePresetName(root.presetsList, root.allLiveForPresets, root.mirroredForPresets, ProfileModel.matchMonitors)
 
     readonly property bool presetBusy: root.pluginService ? Boolean(root.pluginService.presetBusy) : false
     readonly property string runningPresetName: root.pluginService ? String(root.pluginService.runningPresetName || "") : ""
@@ -398,7 +598,7 @@ Panel {
     }
 
     readonly property string computedHzBadgeText: (root.showHzBadge && root.barLiveMonitor)
-        ? formatChipRate(displayController.currentMode(root.barLiveMonitor))
+        ? formatChipRate(DisplayModel.currentMode(root.barLiveMonitor))
         : ""
 
     // Non-readonly so `omarchy agent look plugin --set hzBadgeText=165` can preview it cleanly.
@@ -415,8 +615,19 @@ Panel {
         if (activeCurrentMode !== "") {
             base += " · " + modeLabel(activeCurrentMode)
         }
-        if (hasActiveManualOverride) {
-            base += " · Override"
+        if (root.isAutoSwitchPaused) {
+            base += " · Paused"
+        } else if (hasActiveManualOverride) {
+            let exp = Number(activeManualOverride.expiresAt) || 0
+            if (exp > 0) {
+                base += " · Boost until " + ProfileModel.formatExpiryClock(exp)
+            } else {
+                base += " · Override"
+            }
+        } else if (activeFullscreenBoostInfo) {
+            base += activeFullscreenBoostInfo.isGame ? " · Game Boost" : " · Fullscreen Boost"
+        } else if (activePresetLockName !== "") {
+            base += " · Locked (" + activePresetLockName + ")"
         }
         if (root.shortcutsOn) {
             base += " · Right-click: AC/Battery · Scroll: Hz"
@@ -424,121 +635,53 @@ Panel {
         return PresetModel.neutralizeMarkup(base)
     }
 
-    Commons.ShellIpc {
-        target: "hazem.battery.display"
-
-        function open(): void { root.open() }
-        function close(): void { root.close() }
-        function show(): void { root.open() }
-        function hide(): void { root.close() }
-        function toggle(): void { root.toggle() }
-        function state(): string { return root.svc("stateJson") }
-        function cycleHz(monitor: string): string { return root.svc("cycleHz", monitor) }
-        function stepHz(monitor: string, delta: int): string { return root.svc("stepHz", monitor, delta, false) }
-        function toggleHz(monitor: string): string { return root.svc("toggleTierRate", monitor) }
-        function resetHz(monitor: string): string { return root.svc("resetHz", monitor) }
-        function applyProfile(tier: string): string { return root.svc("applyTierProfile", tier) }
-        function toggleMirror(): string { return root.svc("toggleMirror") }
-        function applyPreset(name: string): string { return root.svc("applyPresetByName", name) }
-        function savePreset(name: string): string { return root.svc("saveCurrentAsPreset", name) }
-        function listPresets(): string { return root.svc("presetsJson") }
-    }
-
     Connections {
         target: root.pluginService
         function onProfileApplied(entryId, monitorName, mode) {
-            if (root.opened) {
-                displayController.discoverMonitors()
-            }
+            root.syncConfiguration()
         }
         function onPresetApplied(name) {
             root.presetStatusMessage = "Applied \"" + name + "\""
-            if (root.opened) {
-                displayController.discoverMonitors()
-            }
         }
         function onPresetFailed(name, reason) {
             root.presetStatusMessage = "Failed \"" + name + "\": " + reason
-            if (root.opened) {
-                displayController.discoverMonitors()
-            }
+        }
+        function onPanelRequested(action) {
+            if (action === "open") root.open()
+            else if (action === "close") root.close()
+            else root.toggle()
         }
     }
 
-    DisplayController {
-        id: displayController
+    Connections {
+        target: root.displayController
 
-        onDiscoveryCompleted: function(monitors) {
+        function onDiscoveryCompleted(monitors) {
             root.hasDiscoveredMonitors = true
             root.syncConfiguration()
-            if (root.awaitingFreshDiscovery) {
-                root.placeQueuedLayout()
-            } else if (!root.actionBusy) {
-                root.pendingRects = null
-                root.pendingMirror = ""
-            }
+            layoutActions.handleDiscoveryCompleted(root.layoutRects)
             root.clampCursor()
         }
 
-        onDiscoveryFailed: function(error) {
-            if (root.awaitingFreshDiscovery) {
-                root.awaitingFreshDiscovery = false
-                root.pendingRects = null
-                root.pendingMirror = ""
-                root.runNextAction()
-            }
+        function onDiscoveryFailed(error) {
+            layoutActions.handleDiscoveryFailed()
         }
 
-        onModeApplied: function(monitorName, mode) {
+        function onModeApplied(monitorName, mode) {
             console.log(
-                "[Battery Display Profiles] Mode applied manually:",
+                "[Battery Display Profiles] Mode applied:",
                 monitorName,
                 mode
             )
         }
 
-        onModeApplyFailed: function(monitorName, mode) {
+        function onModeApplyFailed(monitorName, mode) {
             console.warn(
-                "[Battery Display Profiles] Manual mode change failed:",
+                "[Battery Display Profiles] Mode change failed:",
                 monitorName,
                 mode
             )
         }
-    }
-
-    Process {
-        id: actionProc
-        stdout: StdioCollector { waitForEnd: true }
-        onRunningChanged: {
-            if (!running) {
-                Qt.callLater(root.runNextAction)
-            }
-        }
-    }
-
-    Process {
-        id: textScaleProc
-        stdout: StdioCollector { waitForEnd: true }
-        onExited: function(exitCode) {
-            if (exitCode !== 0 && root.pendingTextSize < 0) root.textSizePreviewIndex = -1
-        }
-        onRunningChanged: {
-            if (running) return
-            if (root.pendingTextSize >= 0) {
-                let next = root.pendingTextSize
-                root.pendingTextSize = -1
-                root.setTextSize(next)
-            } else if (root.textSizePreviewIndex >= 0 &&
-                       root.nearestTextStop(Style.font.baseSize) === root.textSizePreviewIndex) {
-                root.textSizePreviewIndex = -1
-            }
-        }
-    }
-
-    // React to monitor hotplug events without polling
-    readonly property int screenCount: Quickshell.screens.length
-    onScreenCountChanged: {
-        displayController.discoverMonitors()
     }
 
     /*
@@ -547,11 +690,44 @@ Panel {
      * ---------------------------------------------------------
      */
 
+    function findLiveMonitor(name) {
+        var list = root.liveMonitors
+        for (let i = 0; i < list.length; i++) {
+            if (list[i] && list[i].name === name) return list[i]
+        }
+        return null
+    }
+
+    function triggerMonitorDiscovery() {
+        root.resolvePluginService()
+        if (root.pluginService && typeof root.pluginService.refreshMonitors === "function") {
+            root.pluginService.refreshMonitors()
+        } else if (root.displayController) {
+            root.displayController.discoverMonitors()
+        }
+    }
+
+    function applyDisplayMode(monitorName, mode) {
+        root.resolvePluginService()
+        if (root.pluginService && typeof root.pluginService.applyDisplayMode === "function") {
+            return root.pluginService.applyDisplayMode(monitorName, mode, null)
+        } else if (root.displayController) {
+            return root.displayController.applyMode(monitorName, mode, null)
+        }
+        return false
+    }
+
     function resolvePluginService() {
         if (root.bar && root.bar.shell && typeof root.bar.shell.serviceFor === "function") {
             let svcObj = root.bar.shell.serviceFor(root.moduleName || "hazem.battery.display")
             if (svcObj && svcObj !== root.pluginService) {
                 root.pluginService = svcObj
+                root.pluginService.uiAttached = true
+                root.useFallbackDisplayController = false
+                if (svcObj.hasDiscoveredMonitors) {
+                    root.hasDiscoveredMonitors = true
+                }
+                root.syncConfiguration()
             }
         }
     }
@@ -572,12 +748,18 @@ Panel {
     }
 
     function savePresetFromUi() {
+        root.pendingDeletePresetName = ""
+        root.renamingPresetName = ""
         var clean = PresetModel.sanitizeName(root.presetNameInput)
         if (clean === "") {
             root.presetStatusMessage = "Enter a preset name first"
             return
         }
-        var res = root.svc("saveCurrentAsPreset", clean)
+        var opts = {
+            disableInternal: root.saveDisableInternal && root.canCaptureExternalOnly,
+            lockProfile: root.saveLockProfile
+        }
+        var res = root.svc("saveCurrentAsPreset", clean, opts)
         if (res.indexOf("updated:") === 0) {
             root.presetStatusMessage = "Updated \"" + clean + "\""
             root.presetNameInput = ""
@@ -589,7 +771,48 @@ Panel {
         }
     }
 
+    function startRenamePreset(name) {
+        root.pendingDeletePresetName = ""
+        root.renamingPresetName = String(name || "")
+        root.renameInput = String(name || "")
+        root.presetStatusMessage = ""
+    }
+
+    function commitRenamePreset(oldName, newName) {
+        var res = root.svc("renamePreset", oldName, newName)
+        if (res.indexOf("renamed:") === 0) {
+            let finalName = res.slice("renamed:".length).trim()
+            root.renamingPresetName = ""
+            root.renameInput = ""
+            root.presetStatusMessage = "Renamed to \"" + finalName + "\""
+            if (panel.loadedContent) panel.loadedContent.forceActiveFocus()
+        } else {
+            root.presetStatusMessage = res
+        }
+    }
+
+    function cancelRenamePreset() {
+        root.renamingPresetName = ""
+        root.renameInput = ""
+        root.presetInputFocused = false
+        if (panel.loadedContent) panel.loadedContent.forceActiveFocus()
+    }
+
+    function duplicatePresetFromUi(name) {
+        root.pendingDeletePresetName = ""
+        root.renamingPresetName = ""
+        var res = root.svc("duplicatePreset", name)
+        if (res.indexOf("duplicated:") === 0) {
+            let copyName = res.slice("duplicated:".length).trim()
+            root.presetStatusMessage = "Duplicated as \"" + copyName + "\""
+        } else {
+            root.presetStatusMessage = res
+        }
+    }
+
     function applyPresetFromUi(name) {
+        root.pendingDeletePresetName = ""
+        root.renamingPresetName = ""
         var res = root.svc("applyPresetByName", name)
         if (res.indexOf("error:") === 0 || res.indexOf("busy:") === 0) {
             root.presetStatusMessage = res
@@ -598,8 +821,29 @@ Panel {
         }
     }
 
+    function requestDeletePreset(name) {
+        if (!name || name === "") return
+        root.renamingPresetName = ""
+        if (root.pendingDeletePresetName !== "" &&
+            root.pendingDeletePresetName.toLowerCase() === String(name).toLowerCase()) {
+            root.pendingDeletePresetName = ""
+            let res = root.svc("deletePreset", name)
+            if (res.indexOf("deleted:") === 0) {
+                root.presetStatusMessage = "Deleted \"" + name + "\""
+                if (root.selectedIndex >= root.presetsList.length) {
+                    root.selectedIndex = Math.max(0, root.presetsList.length - 1)
+                }
+            } else {
+                root.presetStatusMessage = res
+            }
+            return
+        }
+        root.pendingDeletePresetName = String(name)
+        root.presetStatusMessage = "Press d or click Confirm to delete \"" + name + "\""
+    }
+
     function isPresetExactMatch(preset) {
-        return PresetModel.resolvePreset(preset, root.liveForPresets, ProfileModel.matchMonitors).exact
+        return PresetModel.resolvePreset(preset, root.allLiveForPresets, ProfileModel.matchMonitors).exact
     }
 
     function preferencesSummaryText() {
@@ -607,7 +851,26 @@ Panel {
         if (root.showHzBadge) parts.push("Hz badge")
         if (root.switchFeedback === "osd") parts.push("OSD")
         else if (root.switchFeedback === "notification") parts.push("Notify")
+        if (root.fullscreenBoost === "games") parts.push("Game boost")
+        else if (root.fullscreenBoost === "all") parts.push("FS boost")
+        if (root.cursorEdgeCrossing) parts.push("Edges")
+        if (root.verticalWallpaper) parts.push("Wallpaper")
+        if (root.autoIdentifyOnOpen) parts.push("Auto-ID")
+        if (root.nightlightAuto !== "off") parts.push("Night light")
+        if (root.inactiveDimEnabled) parts.push("Dim")
         return parts.length > 0 ? parts.join(" · ") : "Off"
+    }
+
+    function overrideBannerLabel() {
+        var ov = root.activeManualOverride
+        if (!ov) return ""
+        var exp = Number(ov.expiresAt) || 0
+        if (exp > 0) {
+            return "Timed boost · ends " + ProfileModel.formatExpiryClock(exp)
+        }
+        return ProfileModel.powerSource(root.activePowerTier) === "ac"
+            ? "Manual override · until unplugged"
+            : "Manual override · until plugged in"
     }
 
     onBarChanged: {
@@ -628,7 +891,7 @@ Panel {
             }
             return entryOrName.name || "Display Profiles"
         }
-        var live = displayController.findMonitor(entryOrName)
+        var live = root.findLiveMonitor(entryOrName)
         if (live) return DisplayModel.displayTitle(live, "Built-in Display")
         return entryOrName || "Display Profiles"
     }
@@ -661,7 +924,7 @@ Panel {
                 ? (root.activePresetName.toUpperCase() + " ACTIVE")
                 : "SAVE OR APPLY MULTI-MONITOR LAYOUTS"
         }
-        if (currentView === "preferences") return "BAR BADGE, SHORTCUTS & FEEDBACK"
+        if (currentView === "preferences") return "BAR, FEEDBACK, ORIENTATION & DIMMING"
         if (currentView === "editMode") {
             let tierMeta = editingProfileKey === "ac"
                 ? "WHEN ON POWER"
@@ -731,7 +994,7 @@ Panel {
     function syncConfiguration() {
         var reconciled = ProfileModel.reconcileConfiguration(
             settings,
-            displayController.monitors,
+            root.liveMonitors,
             DisplayModel,
             {
                 hasDiscoveredMonitors: root.hasDiscoveredMonitors,
@@ -752,6 +1015,20 @@ Panel {
         var byId = reconciled.byId
         var needsPersist = reconciled.needsPersist
 
+        if (root.awaitingRevertConfirmation && root.pendingResolutionModes) {
+            let pending = root.pendingResolutionModes
+            for (let pi = 0; pi < parsed.length; pi++) {
+                if (parsed[pi].id === pending.entryId) {
+                    parsed[pi].acMode = pending.acMode
+                    parsed[pi].batteryMode = pending.batteryMode
+                    if (parsed[pi].lowBatteryMode !== "") {
+                        parsed[pi].lowBatteryMode = pending.lowBatteryMode
+                    }
+                    break
+                }
+            }
+        }
+
         root.matchedLiveById = byId
         root.configuredMonitors = parsed
 
@@ -764,7 +1041,7 @@ Panel {
                 }
             }
             if (!found) {
-                let preferred = displayController.autoDetectMonitor()
+                let preferred = DisplayModel.autoDetectMonitor(root.liveMonitors)
                 let preferredId = ""
                 if (preferred) {
                     for (let m = 0; m < parsed.length; m++) {
@@ -780,8 +1057,18 @@ Panel {
             root.activeMonitorId = ""
         }
 
-        if (needsPersist) {
+        // Only auto-persist from BarWidget if Service.qml is unavailable;
+        // otherwise Service.qml is the single writer on discovery.
+        if (needsPersist && !root.pluginService) {
             root.persistSettings()
+        }
+    }
+
+    onActiveMonitorIdChanged: {
+        brightnessDragDebounce.stop()
+        root.pendingLiveBrightness = -1
+        if (root.opened && root.activeLiveMonitor) {
+            root.svc("refreshLiveBrightness", root.activeLiveMonitor.name)
         }
     }
 
@@ -791,11 +1078,27 @@ Panel {
 
     Component.onCompleted: {
         root.resolvePluginService()
+        if (!root.pluginService) {
+            root.useFallbackDisplayController = true
+        } else if (root.pluginService.hasDiscoveredMonitors) {
+            root.hasDiscoveredMonitors = true
+        }
         root.syncConfiguration()
-        displayController.discoverMonitors()
+    }
+
+    Component.onDestruction: {
+        if (root.pluginService) {
+            root.pluginService.uiAttached = false
+        }
     }
 
     function persistSettings() {
+        root.resolvePluginService()
+        if (root.pluginService && typeof root.pluginService.saveMonitorConfig === "function") {
+            root.pluginService.saveMonitorConfig(root.configuredMonitors, root.lowBatteryThreshold)
+            return
+        }
+
         var entry = {}
         if (root.settings && typeof root.settings === "object") {
             for (let key in root.settings) {
@@ -831,19 +1134,36 @@ Panel {
         root.closeRotateMenu()
         root.currentView = "main"
         root.editingProfileKey = ""
+        root.pendingDeletePresetName = ""
+        root.renamingPresetName = ""
+        root.renameInput = ""
+        layoutActions.clearError()
         root.cursorActive = false
         root.focusSection = landingSection()
         root.selectedIndex = sectionFirstIndex(root.focusSection)
-        displayController.discoverMonitors()
+        root.triggerMonitorDiscovery()
+        root.svc("refreshLiveBrightness", "")
+        root.svc("refreshNightlightTemp")
+        if (root.autoIdentifyOnOpen && root.liveMonitors.length > 1) {
+            root.svc("identifyMonitors")
+        }
         root.controller.show()
     }
 
     function close() {
+        brightnessDragDebounce.stop()
+        root.pendingLiveBrightness = -1
+        nightlightTempDebounce.stop()
+        root.pendingNightlightTemp = -1
         root.closeRotateMenu()
         root.currentView = "main"
         root.editingProfileKey = ""
+        root.pendingDeletePresetName = ""
+        root.renamingPresetName = ""
+        root.renameInput = ""
+        layoutActions.clearError()
         root.cursorActive = false
-        if (!textScaleProc.running) root.textSizePreviewIndex = -1
+        layoutActions.resetPreviewIfIdle()
         root.controller.hide()
     }
 
@@ -852,6 +1172,10 @@ Panel {
         root.currentView = view
         root.editingProfileKey = profileKey || ""
         root.presetStatusMessage = ""
+        root.pendingDeletePresetName = ""
+        root.renamingPresetName = ""
+        root.renameInput = ""
+        layoutActions.clearError()
         root.presetInputFocused = false
         root.cursorActive = false
         if (view === "main") {
@@ -874,7 +1198,7 @@ Panel {
     }
 
     function isCurrentMode(mode) {
-        return displayController.modesEquivalent(mode, root.activeCurrentMode)
+        return DisplayModel.modesEquivalent(mode, root.activeCurrentMode)
     }
 
     function selectMode(mode) {
@@ -884,7 +1208,7 @@ Panel {
             root.activeConfiguredMonitor && root.activeConfiguredMonitor.enabled) {
             root.pluginService.setManualOverride(root.activeMonitorId, mode)
         } else {
-            displayController.applyMode(root.activeMonitorName, mode)
+            root.applyDisplayMode(root.activeMonitorName, mode)
         }
     }
 
@@ -892,6 +1216,20 @@ Panel {
         root.resolvePluginService()
         if (root.pluginService && typeof root.pluginService.clearManualOverride === "function") {
             root.pluginService.clearManualOverride(root.activeMonitorId)
+        }
+    }
+
+    function promoteActiveOverride() {
+        root.resolvePluginService()
+        if (root.pluginService && typeof root.pluginService.promoteOverrideToTier === "function") {
+            root.pluginService.promoteOverrideToTier(root.activeMonitorId)
+        }
+    }
+
+    function setActiveOverrideDuration(mins) {
+        root.resolvePluginService()
+        if (root.pluginService && typeof root.pluginService.setOverrideDuration === "function") {
+            root.pluginService.setOverrideDuration(root.activeMonitorId, mins)
         }
     }
 
@@ -916,24 +1254,31 @@ Panel {
         if (!root.activeConfiguredMonitor || !root.activeLiveMonitor) return
 
         var targetMode = ProfileModel.powerSource(root.activePowerTier) === "battery"
-            ? displayController.lowestModeForResolution(root.activeLiveMonitor, targetW, targetH)
-            : displayController.highestModeForResolution(root.activeLiveMonitor, targetW, targetH)
+            ? DisplayModel.lowestModeForResolution(root.activeLiveMonitor, targetW, targetH)
+            : DisplayModel.highestModeForResolution(root.activeLiveMonitor, targetW, targetH)
 
         if (!targetMode || isCurrentMode(targetMode)) {
             if (root.currentView !== "main") root.navigateTo("main")
             return
         }
 
+        var newAcMode = DisplayModel.highestModeForResolution(root.activeLiveMonitor, targetW, targetH)
+        var newBatMode = DisplayModel.lowestModeForResolution(root.activeLiveMonitor, targetW, targetH)
+
         root.preChangeMode = root.activeCurrentMode
         root.revertMonitorId = root.activeMonitorId
         root.revertMonitorName = root.activeMonitorName
+        root.pendingResolutionModes = {
+            entryId: root.activeMonitorId,
+            acMode: newAcMode,
+            batteryMode: newBatMode,
+            lowBatteryMode: newBatMode
+        }
         root.revertCountdown = 15
         root.awaitingRevertConfirmation = true
 
-        displayController.applyMode(root.activeMonitorName, targetMode)
-
-        var newAcMode = displayController.highestModeForResolution(root.activeLiveMonitor, targetW, targetH)
-        var newBatMode = displayController.lowestModeForResolution(root.activeLiveMonitor, targetW, targetH)
+        root.svc("setPreviewRevertEntry", root.activeMonitorId)
+        root.applyDisplayMode(root.activeMonitorName, targetMode)
 
         root.updateConfiguredEntry(root.activeMonitorId, function(copy) {
             copy.acMode = newAcMode
@@ -957,10 +1302,22 @@ Panel {
     }
 
     function confirmKeepResolution() {
+        var pending = root.pendingResolutionModes
+        root.pendingResolutionModes = null
         root.awaitingRevertConfirmation = false
         root.preChangeMode = ""
         root.revertMonitorId = ""
         root.revertMonitorName = ""
+        root.svc("setPreviewRevertEntry", "")
+        if (pending) {
+            root.updateConfiguredEntry(pending.entryId, function(copy) {
+                copy.acMode = pending.acMode
+                copy.batteryMode = pending.batteryMode
+                if (copy.lowBatteryMode !== "") {
+                    copy.lowBatteryMode = pending.lowBatteryMode
+                }
+            })
+        }
         root.persistSettings()
     }
 
@@ -969,22 +1326,24 @@ Panel {
         var targetMon = root.revertMonitorName
         var targetMode = root.preChangeMode
 
+        root.pendingResolutionModes = null
         root.awaitingRevertConfirmation = false
         root.preChangeMode = ""
         root.revertMonitorId = ""
         root.revertMonitorName = ""
+        root.svc("setPreviewRevertEntry", "")
 
         if (targetMon !== "" && targetMode !== "") {
-            displayController.applyMode(targetMon, targetMode)
+            root.applyDisplayMode(targetMon, targetMode)
 
-            let parsed = displayController.parseMode(targetMode)
+            let parsed = DisplayModel.parseMode(targetMode)
             if (parsed) {
                 let live = (targetId !== "" && root.matchedLiveById[targetId])
                     ? root.matchedLiveById[targetId]
-                    : displayController.findMonitor(targetMon)
+                    : root.findLiveMonitor(targetMon)
                 if (live) {
-                    let oldAc = displayController.highestModeForResolution(live, parsed.width, parsed.height)
-                    let oldBat = displayController.lowestModeForResolution(live, parsed.width, parsed.height)
+                    let oldAc = DisplayModel.highestModeForResolution(live, parsed.width, parsed.height)
+                    let oldBat = DisplayModel.lowestModeForResolution(live, parsed.width, parsed.height)
 
                     let updated = root.updateConfiguredEntry(targetId, function(copy) {
                         copy.acMode = oldAc
@@ -1040,8 +1399,8 @@ Panel {
         }
         var newEntry = ProfileModel.createEntryFromMonitor(
             mon,
-            displayController.highestMode(mon),
-            displayController.lowestMode(mon)
+            DisplayModel.highestMode(mon),
+            DisplayModel.lowestMode(mon)
         )
         list.push(newEntry)
         var idRes = ProfileModel.ensureIds(list)
@@ -1054,7 +1413,7 @@ Panel {
 
     function saveEditedMode(mode) {
         if (!root.activeConfiguredMonitor || root.editingProfileKey === "") return
-        var norm = (mode === "__LOW_OFF__") ? "" : displayController.normalizeMode(mode)
+        var norm = (mode === "__LOW_OFF__") ? "" : DisplayModel.normalizeMode(mode)
         if (root.updateConfiguredEntry(root.activeMonitorId, function(copy) {
             if (root.editingProfileKey === "ac") copy.acMode = norm
             else if (root.editingProfileKey === "battery") copy.batteryMode = norm
@@ -1084,133 +1443,33 @@ Panel {
         root.persistSettings()
     }
 
+    function saveLowBatteryBrightnessCap(cap) {
+        if (!root.activeConfiguredMonitor) return
+        var next = ProfileModel.sanitizeBrightnessCap(cap)
+        if (root.updateConfiguredEntry(root.activeMonitorId, function(copy) {
+            copy.lowBatteryBrightnessCap = next
+        })) {
+            root.persistSettings()
+        }
+    }
+
     /*
      * ---------------------------------------------------------
-     * Text size, Scale & Layout Actions (Omarchy CLIs)
+     * Delegated Text size, Scale & Layout Actions
      * ---------------------------------------------------------
      */
 
-    function markReflowing() {
-        root.reflowingText = true
-        reflowSettle.restart()
-    }
-
-    function nearestTextStop(px) {
-        var best = 0
-        var bestDist = 1e9
-        for (let i = 0; i < textSizeStops.length; i++) {
-            let d = Math.abs(textSizeStops[i] - px)
-            if (d < bestDist) {
-                bestDist = d
-                best = i
-            }
-        }
-        return best
-    }
-
-    function currentTextIndex() {
-        return textSizePreviewIndex >= 0 ? textSizePreviewIndex : nearestTextStop(Style.font.baseSize)
-    }
-
-    function displayedTextPx() {
-        return textSizePreviewIndex >= 0 ? textSizeStops[textSizePreviewIndex] : Style.font.baseSize
-    }
-
-    function setTextSize(px) {
-        if (textScaleProc.running) {
-            pendingTextSize = px
-            return
-        }
-        pendingTextSize = -1
-        textScaleProc.command = ["omarchy-display-text-size", String(px)]
-        textScaleProc.running = true
-    }
-
-    function applyTextSizeStop(idx) {
-        idx = Math.max(0, Math.min(textSizeStops.length - 1, Math.round(idx)))
-        markReflowing()
-        textSizePreviewIndex = idx
-        setTextSize(textSizeStops[idx])
-    }
-
-    function adjustTextSize(deltaSteps) {
-        applyTextSizeStop(currentTextIndex() + deltaSteps)
-    }
-
-    function runAction(command) {
-        if (actionBusy) {
-            queuedActions = queuedActions.concat([{ command: command }])
-            return
-        }
-        actionProc.command = command
-        actionProc.running = true
-    }
-
-    function runNextAction() {
-        if (actionProc.running || awaitingFreshDiscovery) return
-        if (queuedActions.length === 0) {
-            displayController.discoverMonitors()
-            return
-        }
-        var next = queuedActions[0]
-        if (next.layout) {
-            awaitingFreshDiscovery = true
-            displayController.discoverMonitors()
-            return
-        }
-        queuedActions = queuedActions.slice(1)
-        actionProc.command = next.command
-        actionProc.running = true
-    }
-
-    function placeQueuedLayout() {
-        awaitingFreshDiscovery = false
-        var next = queuedActions[0]
-        queuedActions = queuedActions.slice(1)
-        var rects = next.layout()
-        if (rects && !DisplayModel.sameLayout(rects, DisplayModel.normalizeLayout(DisplayModel.copyRects(layoutRects)))) {
-            pendingRects = rects
-            actionProc.command = layoutCommand(rects)
-            actionProc.running = true
-        } else {
-            runNextAction()
-        }
-    }
-
-    function setScale(name, scale) {
-        runAction(["omarchy-hyprland-monitor-scaling", "--monitor", name, String(scale)])
-    }
-
-    function setMirror(enabled) {
-        if (enabled === mirrorEnabled) return
-        pendingMirror = enabled ? "on" : "off"
-        runAction(["omarchy-hyprland-monitor-internal-mirror", enabled ? "on" : "off"])
-    }
-
-    function setRotation(name, degrees) {
-        runAction(["omarchy-hyprland-monitor-rotate", "--monitor", name, String(degrees)])
-    }
-
-    function layoutCommand(rects) {
-        var args = ["omarchy-hyprland-monitor-layout"]
-        for (let i = 0; i < rects.length; i++) {
-            args.push(rects[i].name + "=" + rects[i].x + "x" + rects[i].y)
-        }
-        return args
-    }
-
-    function applyLayout(place) {
-        var rects = place()
-        if (!rects || DisplayModel.sameLayout(rects, DisplayModel.normalizeLayout(DisplayModel.copyRects(layoutRects)))) return
-        pendingRects = rects
-        if (actionBusy) queuedActions = queuedActions.concat([{ layout: place }])
-        else runAction(layoutCommand(rects))
-    }
-
+    function currentTextIndex() { return layoutActions.currentTextIndex() }
+    function displayedTextPx() { return layoutActions.displayedTextPx() }
+    function applyTextSizeStop(idx) { layoutActions.applyTextSizeStop(idx) }
+    function adjustTextSize(deltaSteps) { layoutActions.adjustTextSize(deltaSteps) }
+    function setScale(name, scale) { layoutActions.setScale(name, scale) }
+    function setMirror(enabled) { layoutActions.setMirror(enabled, root.mirrorEnabled) }
+    function setRotation(name, degrees) { layoutActions.setRotation(name, degrees) }
+    function applyLayout(place) { layoutActions.applyLayout(place, root.layoutRects) }
     function placeShown(side) {
         if (!activeLiveMonitor || !layoutMovable) return
-        var name = activeLiveMonitor.name
-        applyLayout(function() { return DisplayModel.placeDisplay(layoutRects, name, side) })
+        layoutActions.placeShown(activeLiveMonitor.name, side, root.layoutRects)
     }
 
     function openRotateMenu(name, item, x, y) {
@@ -1244,92 +1503,86 @@ Panel {
 
     /*
      * ---------------------------------------------------------
-     * Unified keyboard + mouse cursor navigation
+     * Unified keyboard + mouse cursor navigation (NavigationModel.js)
      * ---------------------------------------------------------
      */
 
-    readonly property var mainSections: {
-        var list = []
-        if (showDisplayPicker) list.push("displays")
-        list.push("textsize")
-        if (activeConfiguredMonitor !== null) {
-            if (isActiveConnected && activeScales.length > 0) list.push("scale")
-            if (showResolutionSection) list.push("resolution")
-            if (awaitingRevertConfirmation) list.push("revert")
-            if (isActiveConnected && activeRefreshModes.length > 0) {
-                list.push("refresh")
-                if (hasActiveManualOverride) list.push("override")
+    function navContext() {
+        var activeCfgIdx = 0
+        for (let i = 0; i < configuredMonitors.length; i++) {
+            if (configuredMonitors[i].id === activeMonitorId) {
+                activeCfgIdx = i
+                break
             }
-            list.push("profiles")
-            if (layoutShown) {
-                if (mirrorAvailable) list.push("mirror")
-                if (layoutMovable) list.push("layout")
-            }
-            list.push("presets")
-        } else {
-            list.push("empty")
         }
-        list.push("preferences")
-        return list
+        return {
+            currentView: root.currentView,
+            activeTab: root.activeTab,
+            rotateMenuOpen: root.rotateMenuName !== "",
+            editingProfileKey: root.editingProfileKey,
+            showDisplayPicker: root.showDisplayPicker,
+            configuredCount: root.configuredMonitors.length,
+            unconfiguredCount: root.unconfiguredDiscoveredMonitors.length,
+            activeConfiguredIndex: activeCfgIdx,
+            hasActiveMonitor: root.activeConfiguredMonitor !== null,
+            isActiveConnected: root.isActiveConnected,
+            brightnessAvailable: root.brightnessAvailable,
+            nightlightEnabled: root.nightlightEnabled,
+            activeTransform: root.activeLiveMonitor ? (Number(root.activeLiveMonitor.transform) || 0) : 0,
+            activeScalesCount: root.activeScales.length,
+            showResolutionSection: root.showResolutionSection,
+            resolutionPillsCount: root.activeResolutionPills.length,
+            awaitingRevertConfirmation: root.awaitingRevertConfirmation,
+            activeRefreshModesCount: root.activeRefreshModes.length,
+            hasActiveManualOverride: root.hasActiveManualOverride,
+            overrideDurationCount: ProfileModel.OVERRIDE_DURATION_OPTIONS.length,
+            hasNightlightToggle: root.nightlightService !== null,
+            canSwitchProjection: root.projectionInfo.canSwitch,
+            cursorEdgeCrossing: root.cursorEdgeCrossing,
+            screenActionsCount: root.screenActionsList.length,
+            layoutShown: root.layoutShown,
+            mirrorAvailable: root.mirrorAvailable,
+            mirrorModesCount: root.mirrorModes.length,
+            mirrorEnabled: root.mirrorEnabled,
+            layoutMovable: root.layoutMovable,
+            matchingPresetsCount: root.matchingPresets.length,
+            editModeCount: root.editModeList.length,
+            vrrOptionsCount: ProfileModel.VRR_OPTIONS.length,
+            thresholdCount: root.lowBatteryThresholdPresets.length,
+            brightnessCapCount: ProfileModel.LOW_BATTERY_BRIGHTNESS_CAPS.length,
+            feedbackOptionsCount: root.feedbackOptions.length,
+            boostOptionsCount: ProfileModel.FULLSCREEN_BOOST_OPTIONS.length,
+            fullscreenBoostOn: root.fullscreenBoost !== "off",
+            nightlightOptionsCount: ProfileModel.NIGHTLIGHT_AUTO_OPTIONS.length,
+            inactiveDimEnabled: root.inactiveDimEnabled,
+            dimMinutesCount: DimModel.DIM_MINUTE_OPTIONS.length,
+            dimLevelCount: DimModel.DIM_LEVEL_OPTIONS.length,
+            subViewCount: root.subViewItemCount(),
+            prefActiveIndex: {
+                feedback: Math.max(0, root.feedbackOptions.map(function(o) { return o.value }).indexOf(root.switchFeedback)),
+                boost: Math.max(0, ProfileModel.FULLSCREEN_BOOST_OPTIONS.map(function(o) { return o.value }).indexOf(root.fullscreenBoost)),
+                boostVrr: Math.max(0, ProfileModel.VRR_OPTIONS.map(function(o) { return o.value }).indexOf(ProfileModel.coerceVrr(root.fullscreenBoostVrr))),
+                nightlightAuto: Math.max(0, ProfileModel.NIGHTLIGHT_AUTO_OPTIONS.map(function(o) { return o.value }).indexOf(root.nightlightAuto)),
+                inactiveDimMinutes: Math.max(0, DimModel.DIM_MINUTE_OPTIONS.indexOf(root.inactiveDimMinutes)),
+                inactiveDimLevel: Math.max(0, DimModel.DIM_LEVEL_OPTIONS.indexOf(root.inactiveDimLevel))
+            }
+        }
     }
 
-    function sectionItemCount(section) {
-        if (section === "displays") {
-            return configuredMonitors.length + (unconfiguredDiscoveredMonitors.length > 0 ? 1 : 0)
-        }
-        if (section === "textsize") return 0
-        if (section === "scale") return activeScales.length
-        if (section === "resolution") {
-            return activeResolutionPills.length > 1 ? activeResolutionPills.length : 1
-        }
-        if (section === "revert") return 2
-        if (section === "refresh") return activeRefreshModes.length
-        if (section === "override") return 1
-        if (section === "profiles") return 5
-        if (section === "mirror") return mirrorModes.length
-        if (section === "layout") return 1
-        if (section === "presets") return matchingPresets.length + 1
-        if (section === "preferences") return 1
-        if (section === "empty") return 1
-        return 0
-    }
-
-    function sectionFirstIndex(section) {
-        if (section === "textsize") return -1
-        if (section === "displays") {
-            for (let i = 0; i < configuredMonitors.length; i++) {
-                if (configuredMonitors[i].id === activeMonitorId) return i
-            }
-            return 0
-        }
-        if (section === "mirror") return mirrorEnabled ? 1 : 0
-        return 0
-    }
-
-    function landingSection() {
-        var sections = mainSections
-        var preferred = ["scale", "refresh", "textsize"]
-        for (let i = 0; i < preferred.length; i++) {
-            if (sections.indexOf(preferred[i]) >= 0) return preferred[i]
-        }
-        return sections.length > 0 ? sections[0] : ""
-    }
+    readonly property var mainSections: NavModel.mainSections(root.navContext())
+    function sectionItemCount(section) { return NavModel.sectionItemCount(section, root.navContext()) }
+    function sectionFirstIndex(section) { return NavModel.sectionFirstIndex(section, root.navContext()) }
+    function landingSection() { return NavModel.landingSection(root.mainSections) }
 
     function clampCursor() {
         if (currentView !== "main") return
-        var sections = mainSections
-        if (!sections || sections.length === 0) return
-        if (sections.indexOf(focusSection) < 0) {
-            focusSection = sections[0]
-            selectedIndex = sectionFirstIndex(focusSection)
-            return
-        }
-        if (focusSection === "textsize") {
-            selectedIndex = -1
-        } else {
-            let count = sectionItemCount(focusSection)
-            if (selectedIndex < 0 || selectedIndex >= count) selectedIndex = 0
-        }
+        var clamped = NavModel.clampCursor({
+            cursorActive: root.cursorActive,
+            focusSection: root.focusSection,
+            selectedIndex: root.selectedIndex
+        }, root.navContext())
+        root.focusSection = clamped.focusSection
+        root.selectedIndex = clamped.selectedIndex
     }
 
     function subViewItemCount() {
@@ -1337,137 +1590,52 @@ Panel {
         if (currentView === "selectResolution") return activeResolutions.length
         if (currentView === "addMonitor") return unconfiguredDiscoveredMonitors.length
         if (currentView === "presets") return presetsList.length
-        if (currentView === "preferences") return 3
+        if (currentView === "preferences") {
+            return NavModel.preferencesOrder({
+                fullscreenBoostOn: root.fullscreenBoost !== "off",
+                inactiveDimEnabled: root.inactiveDimEnabled
+            }).length
+        }
         return 0
     }
 
     function pointAt(section, index) {
         if (root.reflowingText) return
+        if (root.pendingDeletePresetName !== "" && (root.focusSection !== section || root.selectedIndex !== index)) {
+            root.pendingDeletePresetName = ""
+            root.presetStatusMessage = ""
+        }
         root.cursorActive = true
         root.focusSection = section
         root.selectedIndex = index
     }
 
     function moveCursor(dx, dy) {
-        if (rotateMenuName !== "") {
-            if (dy !== 0) rotateMenuIndex = Math.max(0, Math.min(3, rotateMenuIndex + dy))
-            return
+        if (root.pendingDeletePresetName !== "") {
+            root.pendingDeletePresetName = ""
+            root.presetStatusMessage = ""
         }
-
-        if (currentView === "editMode") {
-            if (!cursorActive) {
-                cursorActive = true
-                focusSection = editModeList.length > 0 ? "list" : "vrr"
-                selectedIndex = 0
-                return
-            }
-            if (dy !== 0) {
-                if (focusSection === "list") {
-                    if (selectedIndex + dy >= 0 && selectedIndex + dy < editModeList.length) {
-                        selectedIndex += dy
-                    } else if (dy > 0) {
-                        focusSection = "vrr"
-                        selectedIndex = 0
-                    }
-                } else if (focusSection === "vrr") {
-                    if (dy < 0 && editModeList.length > 0) {
-                        focusSection = "list"
-                        selectedIndex = editModeList.length - 1
-                    } else if (dy > 0 && editingProfileKey === "lowBattery") {
-                        focusSection = "threshold"
-                        selectedIndex = 0
-                    }
-                } else if (focusSection === "threshold") {
-                    if (dy < 0) {
-                        focusSection = "vrr"
-                        selectedIndex = 0
-                    }
-                }
-            } else if (dx !== 0) {
-                if (focusSection === "vrr") {
-                    selectedIndex = Math.max(0, Math.min(ProfileModel.VRR_OPTIONS.length - 1, selectedIndex + dx))
-                } else if (focusSection === "threshold") {
-                    selectedIndex = Math.max(0, Math.min(lowBatteryThresholdPresets.length - 1, selectedIndex + dx))
-                }
-            }
-            return
+        var next = NavModel.moveCursor({
+            cursorActive: root.cursorActive,
+            focusSection: root.focusSection,
+            selectedIndex: root.selectedIndex,
+            rotateMenuIndex: root.rotateMenuIndex
+        }, dx, dy, root.navContext())
+        root.cursorActive = next.cursorActive
+        root.focusSection = next.focusSection
+        root.selectedIndex = next.selectedIndex
+        root.rotateMenuIndex = next.rotateMenuIndex
+        if (next.adjustTextDelta !== 0) {
+            root.adjustTextSize(next.adjustTextDelta)
         }
-
-        if (currentView === "preferences") {
-            if (!cursorActive) {
-                cursorActive = true
-                focusSection = "badge"
-                selectedIndex = 0
-                return
-            }
-            let prefOrder = ["badge", "shortcuts", "feedback"]
-            let pIdx = prefOrder.indexOf(focusSection)
-            if (pIdx < 0) pIdx = 0
-            if (dy !== 0) {
-                let nextPref = Math.max(0, Math.min(prefOrder.length - 1, pIdx + dy))
-                focusSection = prefOrder[nextPref]
-                selectedIndex = focusSection === "feedback"
-                    ? Math.max(0, root.feedbackOptions.map(function(o) { return o.value }).indexOf(root.switchFeedback))
-                    : 0
-            } else if (dx !== 0 && focusSection === "feedback") {
-                selectedIndex = Math.max(0, Math.min(root.feedbackOptions.length - 1, selectedIndex + dx))
-            }
-            return
+        if (next.adjustBrightnessDelta !== 0 && root.activeLiveMonitor && root.brightnessAvailable) {
+            root.svc("setLiveBrightness", root.activeLiveMonitor.name, root.brightnessPercent + next.adjustBrightnessDelta * 5, root.linkBrightness)
         }
-
-        if (currentView !== "main") {
-            let total = subViewItemCount()
-            if (total <= 0) return
-            if (!cursorActive) {
-                cursorActive = true
-                focusSection = "list"
-                selectedIndex = 0
-                return
-            }
-            if (dy !== 0) {
-                selectedIndex = Math.max(0, Math.min(total - 1, selectedIndex + dy))
-            }
-            return
+        if (next.adjustNightlightDelta !== 0 && root.nightlightEnabled) {
+            root.svc("setNightlightTemp", root.nightlightTemp + next.adjustNightlightDelta * 100)
         }
-
-        var sections = mainSections
-        if (!sections || sections.length === 0) return
-
-        if (!cursorActive || sections.indexOf(focusSection) < 0) {
-            cursorActive = true
-            focusSection = landingSection()
-            selectedIndex = sectionFirstIndex(focusSection)
-            return
-        }
-
-        if (dy !== 0) {
-            let sIdx = sections.indexOf(focusSection)
-            let nextIdx = Math.max(0, Math.min(sections.length - 1, sIdx + dy))
-            if (nextIdx !== sIdx) {
-                focusSection = sections[nextIdx]
-                selectedIndex = sectionFirstIndex(focusSection)
-            }
-            return
-        }
-
-        if (dx !== 0) {
-            if (focusSection === "textsize") {
-                adjustTextSize(dx)
-                return
-            }
-            if (focusSection === "displays") {
-                let countDisp = sectionItemCount("displays")
-                let nextDisp = Math.max(0, Math.min(countDisp - 1, selectedIndex + dx))
-                selectedIndex = nextDisp
-                if (nextDisp < configuredMonitors.length) {
-                    root.activeMonitorId = configuredMonitors[nextDisp].id
-                }
-                return
-            }
-            let count = sectionItemCount(focusSection)
-            if (count > 1) {
-                selectedIndex = Math.max(0, Math.min(count - 1, selectedIndex + dx))
-            }
+        if (next.selectMonitorIndex >= 0 && next.selectMonitorIndex < configuredMonitors.length) {
+            root.activeMonitorId = configuredMonitors[next.selectMonitorIndex].id
         }
     }
 
@@ -1485,6 +1653,8 @@ Panel {
                 saveEditedVrr(ProfileModel.VRR_OPTIONS[selectedIndex].value)
             } else if (focusSection === "threshold" && selectedIndex >= 0 && selectedIndex < lowBatteryThresholdPresets.length) {
                 saveLowBatteryThreshold(lowBatteryThresholdPresets[selectedIndex])
+            } else if (focusSection === "brightnessCap" && selectedIndex >= 0 && selectedIndex < ProfileModel.LOW_BATTERY_BRIGHTNESS_CAPS.length) {
+                saveLowBatteryBrightnessCap(ProfileModel.LOW_BATTERY_BRIGHTNESS_CAPS[selectedIndex])
             }
             return
         }
@@ -1517,6 +1687,28 @@ Panel {
                 root.svc("setBarShortcuts", !root.shortcutsOn)
             } else if (focusSection === "feedback" && selectedIndex >= 0 && selectedIndex < root.feedbackOptions.length) {
                 root.svc("setSwitchFeedback", root.feedbackOptions[selectedIndex].value)
+            } else if (focusSection === "boost" && selectedIndex >= 0 && selectedIndex < ProfileModel.FULLSCREEN_BOOST_OPTIONS.length) {
+                root.svc("setFullscreenBoost", ProfileModel.FULLSCREEN_BOOST_OPTIONS[selectedIndex].value)
+            } else if (focusSection === "boostVrr" && selectedIndex >= 0 && selectedIndex < ProfileModel.VRR_OPTIONS.length) {
+                root.svc("setFullscreenBoostVrr", ProfileModel.VRR_OPTIONS[selectedIndex].value)
+            } else if (focusSection === "boostBattery") {
+                root.svc("setFullscreenBoostOnBattery", !root.fullscreenBoostOnBattery)
+            } else if (focusSection === "nightlightAuto" && selectedIndex >= 0 && selectedIndex < ProfileModel.NIGHTLIGHT_AUTO_OPTIONS.length) {
+                root.svc("setNightlightAuto", ProfileModel.NIGHTLIGHT_AUTO_OPTIONS[selectedIndex].value)
+            } else if (focusSection === "edges") {
+                root.svc("setCursorEdgeCrossing", !root.cursorEdgeCrossing)
+            } else if (focusSection === "verticalRules") {
+                root.svc("setVerticalOrientationRules", !root.verticalOrientationRules)
+            } else if (focusSection === "verticalWallpaper") {
+                root.svc("setVerticalWallpaper", !root.verticalWallpaper)
+            } else if (focusSection === "autoIdentify") {
+                root.svc("setAutoIdentifyOnOpen", !root.autoIdentifyOnOpen)
+            } else if (focusSection === "inactiveDim") {
+                root.svc("setInactiveDimEnabled", !root.inactiveDimEnabled)
+            } else if (focusSection === "inactiveDimMinutes" && selectedIndex >= 0 && selectedIndex < DimModel.DIM_MINUTE_OPTIONS.length) {
+                root.svc("setInactiveDimMinutes", DimModel.DIM_MINUTE_OPTIONS[selectedIndex])
+            } else if (focusSection === "inactiveDimLevel" && selectedIndex >= 0 && selectedIndex < DimModel.DIM_LEVEL_OPTIONS.length) {
+                root.svc("setInactiveDimLevel", DimModel.DIM_LEVEL_OPTIONS[selectedIndex])
             }
             return
         }
@@ -1527,6 +1719,27 @@ Panel {
             } else if (unconfiguredDiscoveredMonitors.length > 0 && selectedIndex === configuredMonitors.length) {
                 root.navigateTo("addMonitor")
             }
+        } else if (focusSection === "tabs") {
+            root.switchTab(selectedIndex === 1 ? "layout" : "display")
+        } else if (focusSection === "orientation") {
+            if (activeLiveMonitor && selectedIndex >= 0 && selectedIndex < DisplayModel.ORIENTATIONS.length) {
+                root.setRotation(activeLiveMonitor.name, DisplayModel.ORIENTATIONS[selectedIndex].degrees)
+            }
+        } else if (focusSection === "projectCards") {
+            let pModes = ["extend", "mirror", "internal", "external"]
+            if (selectedIndex >= 0 && selectedIndex < pModes.length) {
+                root.applyProjectionMode(pModes[selectedIndex], root.projectionInfo.side)
+            }
+        } else if (focusSection === "projectSides") {
+            let pSides = ["left", "right", "up", "down"]
+            if (selectedIndex >= 0 && selectedIndex < pSides.length) {
+                root.applyProjectionMode("extend", pSides[selectedIndex])
+            }
+        } else if (focusSection === "screenActions") {
+            let act = root.screenActionsList[selectedIndex]
+            if (act) root.runScreenAction(act.id)
+        } else if (focusSection === "edges") {
+            root.svc("setCursorEdgeCrossing", selectedIndex === 1)
         } else if (focusSection === "scale") {
             if (activeLiveMonitor && selectedIndex >= 0 && selectedIndex < activeScales.length) {
                 setScale(activeLiveMonitor.name, activeScales[selectedIndex])
@@ -1545,13 +1758,22 @@ Panel {
                 selectMode(activeRefreshModes[selectedIndex])
             }
         } else if (focusSection === "override") {
-            clearActiveOverride()
+            if (selectedIndex === 0) promoteActiveOverride()
+            else if (selectedIndex === 1) clearActiveOverride()
+            else {
+                let dIdx = selectedIndex - 2
+                if (dIdx >= 0 && dIdx < ProfileModel.OVERRIDE_DURATION_OPTIONS.length) {
+                    setActiveOverrideDuration(ProfileModel.OVERRIDE_DURATION_OPTIONS[dIdx].value)
+                }
+            }
         } else if (focusSection === "profiles") {
             if (selectedIndex === 0) navigateTo("editMode", "ac")
             else if (selectedIndex === 1) navigateTo("editMode", "battery")
             else if (selectedIndex === 2) navigateTo("editMode", "lowBattery")
             else if (selectedIndex === 3) toggleActiveMonitorEnabled()
             else if (selectedIndex === 4) toggleActiveBrightnessMemory()
+        } else if (focusSection === "nightlight") {
+            root.svc("toggleNightlight")
         } else if (focusSection === "mirror") {
             if (selectedIndex >= 0 && selectedIndex < mirrorModes.length) {
                 setMirror(mirrorModes[selectedIndex] === "mirror")
@@ -1566,6 +1788,44 @@ Panel {
             root.navigateTo("preferences")
         } else if (focusSection === "empty") {
             navigateTo("addMonitor")
+        }
+    }
+
+    function switchTab(tab) {
+        var next = ProfileModel.sanitizeTab(tab)
+        if (root.activeTab === next) return
+        root.activeTab = next
+        if (next === "display") {
+            root.svc("refreshLiveBrightness", "")
+            root.svc("refreshNightlightTemp")
+        }
+        root.focusSection = landingSection()
+        root.selectedIndex = sectionFirstIndex(root.focusSection)
+    }
+
+    function applyProjectionMode(mode, side) {
+        if (root.pluginService && typeof root.pluginService.applyProjection === "function") {
+            root.pluginService.applyProjection(mode, side)
+            return
+        }
+        layoutActions.applyProjection(mode, side, root.allLiveMonitors)
+    }
+
+    function runScreenAction(actionId) {
+        if (actionId === "identify") {
+            root.svc("identifyMonitors")
+        } else if (actionId === "window" && root.activeLiveMonitor) {
+            if (root.pluginService && typeof root.pluginService.sendWindowToTarget === "function") {
+                root.pluginService.sendWindowToTarget(root.activeLiveMonitor.name)
+            } else {
+                layoutActions.sendActiveWindow(root.activeLiveMonitor.name)
+            }
+        } else if (actionId === "workspace" && root.activeLiveMonitor) {
+            if (root.pluginService && typeof root.pluginService.sendWorkspaceToTarget === "function") {
+                root.pluginService.sendWorkspaceToTarget(root.activeLiveMonitor.name)
+            } else {
+                layoutActions.moveCurrentWorkspace(root.activeLiveMonitor.name)
+            }
         }
     }
 
@@ -1600,6 +1860,23 @@ Panel {
         text: Quickshell.screens.length > 1 ? "󰍺" : "󰍹"
         labelText: root.hzBadgeText
         tooltipText: root.barTooltipText
+        dimmed: root.isAutoSwitchPaused
+        active: root.isLowBatteryTier && !root.isAutoSwitchPaused
+        activeColor: Commons.Color.urgent
+
+        Rectangle {
+            id: statusDot
+            visible: root.hasAnyOverrideOrBoost
+            width: Style.space(5)
+            height: Style.space(5)
+            radius: width / 2
+            color: root.isLowBatteryTier ? Commons.Color.urgent : root.accentColor
+            anchors.top: parent.top
+            anchors.right: parent.right
+            anchors.topMargin: Style.space(4)
+            anchors.rightMargin: Style.space(4)
+            z: 2
+        }
 
         onPressed: function(button) {
             if (button === Qt.RightButton && root.shortcutsOn) {
@@ -1655,15 +1932,30 @@ Panel {
                     root.openRotateMenuForShown()
                     return
                 }
+                if ((t === "[" || t === "]") && root.currentView === "main" && root.rotateMenuName === "") {
+                    root.switchTab(t === "[" ? "display" : "layout")
+                    return
+                }
                 if (root.currentView === "presets") {
                     if (t === "n" || t === "N") {
+                        root.pendingDeletePresetName = ""
                         presetsView.focusNameField()
-                    } else if ((t === "a" || t === "A") && root.selectedIndex >= 0 && root.selectedIndex < root.presetsList.length) {
+                        return
+                    }
+                    if (!root.cursorActive || root.focusSection !== "list") return
+                    if ((t === "a" || t === "A") && root.selectedIndex >= 0 && root.selectedIndex < root.presetsList.length) {
+                        root.pendingDeletePresetName = ""
                         let pAuto = root.presetsList[root.selectedIndex]
                         root.svc("setPresetAutoApply", pAuto.name, !pAuto.autoApply)
+                    } else if ((t === "r" || t === "R") && root.selectedIndex >= 0 && root.selectedIndex < root.presetsList.length) {
+                        let pRen = root.presetsList[root.selectedIndex]
+                        root.startRenamePreset(pRen.name)
+                    } else if ((t === "c" || t === "C") && root.selectedIndex >= 0 && root.selectedIndex < root.presetsList.length) {
+                        let pDup = root.presetsList[root.selectedIndex]
+                        root.duplicatePresetFromUi(pDup.name)
                     } else if ((t === "d" || t === "D") && root.selectedIndex >= 0 && root.selectedIndex < root.presetsList.length) {
                         let pDel = root.presetsList[root.selectedIndex]
-                        root.svc("deletePreset", pDel.name)
+                        root.requestDeletePreset(pDel.name)
                     }
                 }
             }
@@ -1673,14 +1965,23 @@ Panel {
             }
             onActivateRequested: {
                 if (root.presetInputFocused) {
-                    root.savePresetFromUi()
+                    if (root.renamingPresetName !== "") {
+                        root.commitRenamePreset(root.renamingPresetName, root.renameInput)
+                    } else {
+                        root.savePresetFromUi()
+                    }
                     return
                 }
                 root.activateCursor()
             }
             onCloseRequested: {
-                if (root.presetInputFocused) {
+                if (root.renamingPresetName !== "") {
+                    root.cancelRenamePreset()
+                } else if (root.presetInputFocused) {
                     keyCatcher.forceActiveFocus()
+                } else if (root.pendingDeletePresetName !== "") {
+                    root.pendingDeletePresetName = ""
+                    root.presetStatusMessage = ""
                 } else if (root.rotateMenuName !== "") {
                     root.closeRotateMenu()
                 } else if (root.currentView !== "main") {
@@ -1793,7 +2094,7 @@ Panel {
 
                                         readonly property bool isSelected: modelData.id === root.activeMonitorId
                                         readonly property bool isConn: {
-                                            var _m = displayController.monitors
+                                            var _m = root.liveMonitors
                                             return !!root.matchedLiveById[modelData.id]
                                         }
                                         readonly property bool picked: root.cursorActive && root.focusSection === "displays" && root.selectedIndex === index
@@ -1893,12 +2194,225 @@ Panel {
                         visible: root.currentView === "main"
                         spacing: Style.space(14)
 
-                        // ---------- Text Size ----------
+                        // Two-Tab Switcher (Display / Layout)
+                        Grid {
+                            id: tabBar
+                            width: parent.width
+                            columns: 2
+                            spacing: Style.spacing.xs
+                            readonly property real cellWidth: (width - spacing) / 2
+
+                            Repeater {
+                                model: [
+                                    { id: "display", label: "Display", icon: "󰍹" },
+                                    { id: "layout", label: "Layout", icon: "󰍺" }
+                                ]
+
+                                delegate: Button {
+                                    id: tabBtn
+                                    required property var modelData
+                                    required property int index
+
+                                    width: tabBar.cellWidth
+                                    iconText: modelData.icon
+                                    text: modelData.label
+                                    selected: root.activeTab === modelData.id
+                                    foreground: root.fg
+                                    accent: root.accentColor
+                                    fontFamily: root.uiFontFamily
+                                    fontSize: Style.font.bodySmall
+                                    bordered: true
+                                    hasCursor: root.cursorActive && root.focusSection === "tabs" && root.selectedIndex === index
+                                    onHasCursorChanged: if (hasCursor) root.ensureCursorVisible(tabBtn)
+                                    onHovered: function(h) { if (h) root.pointAt("tabs", index) }
+                                    onClicked: root.switchTab(modelData.id)
+                                }
+                            }
+                        }
+
+                        // Inline action error banner (scale / rotate / layout / mirror CLI failures)
+                        Rectangle {
+                            visible: root.actionErrorMessage !== ""
+                            width: parent.width
+                            implicitHeight: actionErrRow.implicitHeight + Style.space(14)
+                            radius: Style.cornerRadius
+                            color: Qt.alpha(Commons.Color.urgent, 0.14)
+                            border.width: 1
+                            border.color: Qt.alpha(Commons.Color.urgent, 0.45)
+
+                            Row {
+                                id: actionErrRow
+                                anchors.left: parent.left
+                                anchors.right: parent.right
+                                anchors.verticalCenter: parent.verticalCenter
+                                anchors.leftMargin: Style.space(10)
+                                anchors.rightMargin: Style.space(8)
+                                spacing: Style.space(8)
+
+                                PlainText {
+                                    id: actionErrGlyph
+                                    text: "󰀦"
+                                    color: Commons.Color.urgent
+                                    font.pixelSize: Style.font.body
+                                    anchors.verticalCenter: parent.verticalCenter
+                                }
+
+                                PlainText {
+                                    width: parent.width - actionErrGlyph.implicitWidth - actionErrDismiss.implicitWidth - parent.spacing * 2
+                                    text: root.actionErrorMessage
+                                    color: root.fg
+                                    font.pixelSize: Style.font.caption
+                                    wrapMode: Text.WordWrap
+                                    anchors.verticalCenter: parent.verticalCenter
+                                }
+
+                                Button {
+                                    id: actionErrDismiss
+                                    text: "Dismiss"
+                                    fontSize: Style.font.caption
+                                    foreground: Commons.Color.urgent
+                                    accent: Commons.Color.urgent
+                                    fontFamily: root.uiFontFamily
+                                    horizontalPadding: Style.space(8)
+                                    verticalPadding: Style.space(3)
+                                    bordered: true
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    onClicked: {
+                                        layoutActions.clearError()
+                                        root.svc("clearLayoutActionError")
+                                    }
+                                }
+                            }
+                        }
+
+                        // ---------- Brightness Slider (Live + Linked) ----------
                         PanelSeparator {
+                            visible: root.activeTab === "display" && root.activeConfiguredMonitor !== null && root.isActiveConnected && root.brightnessAvailable
                             foreground: root.fg
                         }
 
                         Column {
+                            visible: root.activeTab === "display" && root.activeConfiguredMonitor !== null && root.isActiveConnected && root.brightnessAvailable
+                            width: parent.width
+                            spacing: Style.space(6)
+
+                            Item {
+                                width: parent.width
+                                implicitHeight: Math.max(brHeader.implicitHeight, brVal.implicitHeight)
+
+                                PanelSectionHeader {
+                                    id: brHeader
+                                    text: "BRIGHTNESS"
+                                    foreground: root.fg
+                                    fontFamily: root.uiFontFamily
+                                    anchors.left: parent.left
+                                    anchors.verticalCenter: parent.verticalCenter
+                                }
+
+                                Button {
+                                    visible: root.canLinkBrightness
+                                    anchors.right: brVal.left
+                                    anchors.rightMargin: Style.space(8)
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: root.linkBrightness ? "Linked" : "Single"
+                                    iconText: root.linkBrightness ? "󰌷" : "󰌸"
+                                    fontSize: Style.font.caption
+                                    foreground: root.fg
+                                    accent: root.accentColor
+                                    fontFamily: root.uiFontFamily
+                                    bordered: true
+                                    selected: root.linkBrightness
+                                    horizontalPadding: Style.space(7)
+                                    verticalPadding: Style.space(2)
+                                    onClicked: root.linkBrightness = !root.linkBrightness
+                                }
+
+                                PlainText {
+                                    id: brVal
+                                    text: Math.round(brSlider.dragging ? brSlider.liveValue : root.brightnessPercent) + "%"
+                                    color: root.dimFg
+                                    font.pixelSize: Style.font.caption
+                                    font.bold: true
+                                    anchors.right: parent.right
+                                    anchors.rightMargin: Style.space(6)
+                                    anchors.verticalCenter: parent.verticalCenter
+                                }
+                            }
+
+                            CursorSurface {
+                                id: brRow
+                                width: parent.width
+                                height: brSlider.implicitHeight + Style.spacing.controlGap
+                                hasCursor: root.cursorActive && root.focusSection === "brightness" && root.selectedIndex === -1
+                                onHasCursorChanged: if (hasCursor) root.ensureCursorVisible(brRow)
+                                foreground: root.fg
+                                outline: true
+
+                                PanelSlider {
+                                    id: brSlider
+                                    bar: root.bar
+                                    anchors.fill: parent
+                                    anchors.leftMargin: Style.space(6)
+                                    anchors.rightMargin: Style.space(6)
+                                    minimum: 1
+                                    maximum: 100
+                                    step: 1
+                                    integer: true
+                                    value: root.brightnessPercent
+                                    onMoved: function(v) {
+                                        root.pendingLiveBrightness = Math.round(v)
+                                        brightnessDragDebounce.restart()
+                                    }
+                                    onReleased: function(v) {
+                                        brightnessDragDebounce.stop()
+                                        root.pendingLiveBrightness = -1
+                                        if (root.activeLiveMonitor) {
+                                            root.svc("setLiveBrightness", root.activeLiveMonitor.name, Math.round(v), root.linkBrightness)
+                                        }
+                                    }
+                                }
+
+                                HoverHandler {
+                                    onHoveredChanged: if (hovered) root.pointAt("brightness", -1)
+                                }
+                            }
+                        }
+
+                        // ---------- Orientation (0° / 90° / 180° / 270°) ----------
+                        PanelSeparator {
+                            visible: root.activeTab === "display" && root.activeConfiguredMonitor !== null && root.isActiveConnected
+                            foreground: root.fg
+                        }
+
+                        OrientationSection {
+                            visible: root.activeTab === "display" && root.activeConfiguredMonitor !== null && root.isActiveConnected
+                            currentTransform: root.activeLiveMonitor ? (Number(root.activeLiveMonitor.transform) || 0) : 0
+                            busy: root.actionBusy
+                            verticalWallpaperEnabled: root.verticalWallpaper
+                            verticalImageCount: root.verticalWallpaperCount
+                            verticalFolderPath: root.verticalWallpaperFolder
+                            fg: root.fg
+                            dimFg: root.dimFg
+                            accentColor: root.accentColor
+                            uiFontFamily: root.uiFontFamily
+                            cursorActive: root.cursorActive
+                            focusSection: root.focusSection
+                            selectedIndex: root.selectedIndex
+                            onRotationSelected: function(degrees) {
+                                if (root.activeLiveMonitor) root.setRotation(root.activeLiveMonitor.name, degrees)
+                            }
+                            onHoveredItem: function(section, index) { root.pointAt(section, index) }
+                            onCursorItemFocused: function(item) { root.ensureCursorVisible(item) }
+                        }
+
+                        // ---------- Text Size ----------
+                        PanelSeparator {
+                            visible: root.activeTab === "display"
+                            foreground: root.fg
+                        }
+
+                        Column {
+                            visible: root.activeTab === "display"
                             width: parent.width
                             spacing: Style.space(6)
 
@@ -1961,12 +2475,12 @@ Panel {
 
                         // ---------- Scale ----------
                         PanelSeparator {
-                            visible: root.activeConfiguredMonitor !== null && root.isActiveConnected && root.activeScales.length > 0
+                            visible: root.activeTab === "display" && root.activeConfiguredMonitor !== null && root.isActiveConnected && root.activeScales.length > 0
                             foreground: root.fg
                         }
 
                         Column {
-                            visible: root.activeConfiguredMonitor !== null && root.isActiveConnected && root.activeScales.length > 0
+                            visible: root.activeTab === "display" && root.activeConfiguredMonitor !== null && root.isActiveConnected && root.activeScales.length > 0
                             width: parent.width
                             spacing: Style.space(6) + panelColumn.sliderInset
                             bottomPadding: panelColumn.sliderInset
@@ -2016,12 +2530,12 @@ Panel {
 
                         // ---------- Resolution ----------
                         PanelSeparator {
-                            visible: root.showResolutionSection
+                            visible: root.activeTab === "display" && root.showResolutionSection
                             foreground: root.fg
                         }
 
                         Column {
-                            visible: root.showResolutionSection
+                            visible: root.activeTab === "display" && root.showResolutionSection
                             width: parent.width
                             spacing: Style.space(6) + panelColumn.sliderInset
                             bottomPadding: panelColumn.sliderInset
@@ -2225,12 +2739,12 @@ Panel {
 
                         // ---------- Refresh Rate ----------
                         PanelSeparator {
-                            visible: root.activeConfiguredMonitor !== null && root.isActiveConnected && root.activeRefreshModes.length > 0
+                            visible: root.activeTab === "display" && root.activeConfiguredMonitor !== null && root.isActiveConnected && root.activeRefreshModes.length > 0
                             foreground: root.fg
                         }
 
                         Column {
-                            visible: root.activeConfiguredMonitor !== null && root.isActiveConnected && root.activeRefreshModes.length > 0
+                            visible: root.activeTab === "display" && root.activeConfiguredMonitor !== null && root.isActiveConnected && root.activeRefreshModes.length > 0
                             width: parent.width
                             spacing: Style.space(6) + panelColumn.sliderInset
                             bottomPadding: panelColumn.sliderInset
@@ -2251,8 +2765,8 @@ Panel {
                                 PlainText {
                                     id: refreshLiveValue
                                     text: {
-                                        var p = displayController.parseMode(root.activeCurrentMode)
-                                        return p ? displayController.formatRefreshRate(p.refreshRate) : ""
+                                        var p = DisplayModel.parseMode(root.activeCurrentMode)
+                                        return p ? DisplayModel.formatRefreshRate(p.refreshRate) : ""
                                     }
                                     color: root.dimFg
                                     font.pixelSize: Style.font.caption
@@ -2323,50 +2837,161 @@ Panel {
                                 BorderSurface {
                                     id: overrideBannerSurface
                                     width: parent.width
-                                    implicitHeight: overrideBannerRow.implicitHeight + Style.space(12)
+                                    implicitHeight: overrideBannerCol.implicitHeight + Style.space(14)
                                     radius: Style.cornerRadius
                                     color: Style.selectedFillFor(root.fg, root.accentColor)
                                     borderSpec: Border.controlSpec("selected", root.fg, root.accentColor)
 
-                                    Row {
-                                        id: overrideBannerRow
+                                    Column {
+                                        id: overrideBannerCol
                                         anchors.left: parent.left
                                         anchors.right: parent.right
                                         anchors.verticalCenter: parent.verticalCenter
                                         anchors.leftMargin: Style.space(10)
-                                        anchors.rightMargin: Style.space(6)
+                                        anchors.rightMargin: Style.space(8)
                                         spacing: Style.space(8)
 
-                                        PlainText {
-                                            id: overrideIcon
-                                            text: "󰒲"
-                                            color: root.accentColor
-                                            font.pixelSize: Style.font.body
-                                            anchors.verticalCenter: parent.verticalCenter
+                                        Row {
+                                            id: overrideBannerRow
+                                            width: parent.width
+                                            spacing: Style.space(6)
+
+                                            PlainText {
+                                                id: overrideIcon
+                                                text: (root.activeManualOverride && (Number(root.activeManualOverride.expiresAt) || 0) > 0) ? "󰔛" : "󰒲"
+                                                color: root.accentColor
+                                                font.pixelSize: Style.font.body
+                                                anchors.verticalCenter: parent.verticalCenter
+                                            }
+
+                                            PlainText {
+                                                width: parent.width - overrideIcon.implicitWidth - overrideSaveBtn.implicitWidth - overrideResetBtn.implicitWidth - parent.spacing * 3
+                                                text: root.overrideBannerLabel()
+                                                color: root.fg
+                                                font.pixelSize: Style.font.caption
+                                                wrapMode: Text.WordWrap
+                                                anchors.verticalCenter: parent.verticalCenter
+                                            }
+
+                                            PanelActionButton {
+                                                id: overrideSaveBtn
+                                                iconText: "󰆓"
+                                                tooltipText: "Save as " + ProfileModel.tierDisplayLabel(root.activePowerTier) + " default"
+                                                foreground: root.fg
+                                                hoverColor: root.accentColor
+                                                fontFamily: root.uiFontFamily
+                                                anchors.verticalCenter: parent.verticalCenter
+                                                hasCursor: root.cursorActive && root.focusSection === "override" && root.selectedIndex === 0
+                                                onHasCursorChanged: if (hasCursor) root.ensureCursorVisible(overrideSaveBtn)
+                                                onHovered: function(h) { if (h) root.pointAt("override", 0) }
+                                                onClicked: root.promoteActiveOverride()
+                                            }
+
+                                            PanelActionButton {
+                                                id: overrideResetBtn
+                                                iconText: "󰑓"
+                                                tooltipText: "Reset to active profile"
+                                                foreground: root.fg
+                                                hoverColor: root.accentColor
+                                                fontFamily: root.uiFontFamily
+                                                anchors.verticalCenter: parent.verticalCenter
+                                                hasCursor: root.cursorActive && root.focusSection === "override" && root.selectedIndex === 1
+                                                onHasCursorChanged: if (hasCursor) root.ensureCursorVisible(overrideResetBtn)
+                                                onHovered: function(h) { if (h) root.pointAt("override", 1) }
+                                                onClicked: root.clearActiveOverride()
+                                            }
                                         }
 
-                                        PlainText {
-                                            width: parent.width - overrideIcon.implicitWidth - overrideResetBtn.implicitWidth - parent.spacing * 2
-                                            text: "Manual override · resets on next power change"
-                                            color: root.fg
-                                            font.pixelSize: Style.font.caption
-                                            wrapMode: Text.WordWrap
-                                            anchors.verticalCenter: parent.verticalCenter
-                                        }
+                                        Grid {
+                                            id: overrideDurationGrid
+                                            width: parent.width
+                                            columns: ProfileModel.OVERRIDE_DURATION_OPTIONS.length
+                                            spacing: Style.spacing.xs
+                                            readonly property real cellWidth: (width - spacing * (columns - 1)) / columns
 
-                                        PanelActionButton {
-                                            id: overrideResetBtn
-                                            iconText: "󰑓"
-                                            tooltipText: "Reset to active profile"
-                                            foreground: root.fg
-                                            hoverColor: root.accentColor
-                                            fontFamily: root.uiFontFamily
-                                            anchors.verticalCenter: parent.verticalCenter
-                                            hasCursor: root.cursorActive && root.focusSection === "override" && root.selectedIndex === 0
-                                            onHasCursorChanged: if (hasCursor) root.ensureCursorVisible(overrideResetBtn)
-                                            onHovered: function(h) { if (h) root.pointAt("override", 0) }
-                                            onClicked: root.clearActiveOverride()
+                                            Repeater {
+                                                model: ProfileModel.OVERRIDE_DURATION_OPTIONS
+
+                                                Button {
+                                                    id: durPill
+                                                    required property var modelData
+                                                    required property int index
+
+                                                    readonly property bool isCurrentDur: {
+                                                        var ov = root.activeManualOverride
+                                                        if (!ov) return false
+                                                        var d = Number(ov.durationMinutes) || 0
+                                                        return modelData.value === 0 ? ((Number(ov.expiresAt) || 0) <= 0) : (d === modelData.value && (Number(ov.expiresAt) || 0) > 0)
+                                                    }
+
+                                                    width: overrideDurationGrid.cellWidth
+                                                    text: modelData.label
+                                                    fontSize: Math.max(9, Style.font.caption - 1)
+                                                    foreground: root.fg
+                                                    accent: root.accentColor
+                                                    fontFamily: root.uiFontFamily
+                                                    horizontalPadding: Style.space(4)
+                                                    verticalPadding: Style.space(3)
+                                                    bordered: true
+                                                    selected: isCurrentDur
+                                                    hasCursor: root.cursorActive && root.focusSection === "override" && root.selectedIndex === (2 + index)
+                                                    onHasCursorChanged: if (hasCursor) root.ensureCursorVisible(durPill)
+                                                    onHovered: function(h) { if (h) root.pointAt("override", 2 + index) }
+                                                    onClicked: root.setActiveOverrideDuration(modelData.value)
+                                                }
+                                            }
                                         }
+                                    }
+                                }
+                            }
+
+                            // Fullscreen Boost / Preset Lock status banner
+                            BorderSurface {
+                                visible: !root.hasActiveManualOverride && (root.activeFullscreenBoostInfo !== null || root.activePresetLockName !== "")
+                                width: parent.width
+                                implicitHeight: lockBannerRow.implicitHeight + Style.space(10)
+                                radius: Style.cornerRadius
+                                color: Qt.rgba(root.accentColor.r, root.accentColor.g, root.accentColor.b, 0.08)
+                                borderSpec: Border.controlSpec("normal", root.fg, root.accentColor)
+
+                                Row {
+                                    id: lockBannerRow
+                                    anchors.left: parent.left
+                                    anchors.right: parent.right
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    anchors.leftMargin: Style.space(10)
+                                    anchors.rightMargin: Style.space(6)
+                                    spacing: Style.space(8)
+
+                                    PlainText {
+                                        id: lockBannerIcon
+                                        text: root.activeFullscreenBoostInfo !== null ? "󰊴" : "󰌾"
+                                        color: root.accentColor
+                                        font.pixelSize: Style.font.body
+                                        anchors.verticalCenter: parent.verticalCenter
+                                    }
+
+                                    PlainText {
+                                        width: parent.width - lockBannerIcon.implicitWidth - (unlockPresetBtn.visible ? unlockPresetBtn.implicitWidth + parent.spacing : 0) - parent.spacing
+                                        text: root.activeFullscreenBoostInfo !== null
+                                            ? (root.activeFullscreenBoostInfo.isGame ? "Game boost active · max Hz" : "Fullscreen boost active · max Hz")
+                                            : ("Locked by \"" + root.activePresetLockName + "\" preset")
+                                        color: root.fg
+                                        font.pixelSize: Style.font.caption
+                                        wrapMode: Text.WordWrap
+                                        anchors.verticalCenter: parent.verticalCenter
+                                    }
+
+                                    PanelActionButton {
+                                        id: unlockPresetBtn
+                                        visible: root.activeFullscreenBoostInfo === null && root.activePresetLockName !== ""
+                                        iconText: "󰌿"
+                                        tooltipText: "Unlock preset Hz/VRR"
+                                        foreground: root.fg
+                                        hoverColor: root.accentColor
+                                        fontFamily: root.uiFontFamily
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        onClicked: root.svc("clearPresetLock", false)
                                     }
                                 }
                             }
@@ -2374,12 +2999,12 @@ Panel {
 
                         // ---------- Power Profiles & Auto-Switch Hint ----------
                         PanelSeparator {
-                            visible: root.activeConfiguredMonitor !== null
+                            visible: root.activeTab === "display" && root.activeConfiguredMonitor !== null
                             foreground: root.fg
                         }
 
                         Column {
-                            visible: root.activeConfiguredMonitor !== null
+                            visible: root.activeTab === "display" && root.activeConfiguredMonitor !== null
                             width: parent.width
                             spacing: Style.space(8)
 
@@ -2557,6 +3182,62 @@ Panel {
                                 onClicked: root.toggleActiveBrightnessMemory()
                             }
 
+                            Toggle {
+                                id: nightlightQuickToggle
+                                visible: root.nightlightService !== null
+                                width: parent.width
+                                label: "Night Light"
+                                description: root.nightlightEnabled
+                                    ? ("Warm filter active · " + Math.round(nlTempSlider.dragging ? nlTempSlider.liveValue : root.nightlightTemp) + " K")
+                                    : (root.nightlightAuto === "off" ? "Off" : ("Auto on " + (root.nightlightAuto === "lowBattery" ? "Low Battery" : "Battery")))
+                                checked: root.nightlightEnabled
+                                foreground: root.fg
+                                accent: root.accentColor
+                                fontFamily: root.uiFontFamily
+                                titleSize: Style.font.caption
+                                hasCursor: root.cursorActive && root.focusSection === "nightlight" && root.selectedIndex === 0
+                                onHasCursorChanged: if (hasCursor) root.ensureCursorVisible(nightlightQuickToggle)
+                                onHovered: function(h) { if (h) root.pointAt("nightlight", 0) }
+                                onClicked: root.svc("toggleNightlight")
+                            }
+
+                            CursorSurface {
+                                id: nlTempRow
+                                visible: root.nightlightService !== null && root.nightlightEnabled
+                                width: parent.width
+                                height: nlTempSlider.implicitHeight + Style.spacing.controlGap
+                                hasCursor: root.cursorActive && root.focusSection === "nightlightTemp" && root.selectedIndex === -1
+                                onHasCursorChanged: if (hasCursor) root.ensureCursorVisible(nlTempRow)
+                                foreground: root.fg
+                                outline: true
+
+                                PanelSlider {
+                                    id: nlTempSlider
+                                    bar: root.bar
+                                    anchors.fill: parent
+                                    anchors.leftMargin: Style.space(6)
+                                    anchors.rightMargin: Style.space(6)
+                                    minimum: 2500
+                                    maximum: 6000
+                                    step: 100
+                                    integer: true
+                                    value: root.nightlightTemp
+                                    onMoved: function(v) {
+                                        root.pendingNightlightTemp = Math.round(v)
+                                        nightlightTempDebounce.restart()
+                                    }
+                                    onReleased: function(v) {
+                                        nightlightTempDebounce.stop()
+                                        root.pendingNightlightTemp = -1
+                                        root.svc("setNightlightTemp", Math.round(v))
+                                    }
+                                }
+
+                                HoverHandler {
+                                    onHoveredChanged: if (hovered) root.pointAt("nightlightTemp", -1)
+                                }
+                            }
+
                             // Disconnected notice when viewing an unplugged monitor
                             PlainText {
                                 visible: !root.isActiveConnected
@@ -2568,14 +3249,76 @@ Panel {
                             }
                         }
 
-                        // ---------- Layout ----------
+                        // ---------- Project Cards (Layout Tab) ----------
                         PanelSeparator {
-                            visible: root.activeConfiguredMonitor !== null && root.layoutShown
+                            visible: root.activeTab === "layout" && root.activeConfiguredMonitor !== null
                             foreground: root.fg
                         }
 
                         Column {
-                            visible: root.activeConfiguredMonitor !== null && root.layoutShown
+                            visible: root.activeTab === "layout" && root.activeConfiguredMonitor !== null
+                            width: parent.width
+                            spacing: Style.space(8)
+
+                            Item {
+                                width: parent.width
+                                implicitHeight: Math.max(projectHeader.implicitHeight, projectOverlayBtn.implicitHeight)
+
+                                PanelSectionHeader {
+                                    id: projectHeader
+                                    text: "PROJECT"
+                                    foreground: root.fg
+                                    fontFamily: root.uiFontFamily
+                                    anchors.left: parent.left
+                                    anchors.verticalCenter: parent.verticalCenter
+                                }
+
+                                Button {
+                                    id: projectOverlayBtn
+                                    anchors.right: parent.right
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    iconText: "󰍺"
+                                    text: "Fullscreen"
+                                    fontSize: Style.font.caption
+                                    foreground: root.dimFg
+                                    accent: root.accentColor
+                                    fontFamily: root.uiFontFamily
+                                    horizontalPadding: Style.space(8)
+                                    verticalPadding: Style.space(2)
+                                    bordered: true
+                                    onClicked: {
+                                        root.close()
+                                        root.svc("projectPress")
+                                    }
+                                }
+                            }
+
+                            LayoutCards {
+                                width: parent.width
+                                big: false
+                                canSwitch: root.projectionInfo.canSwitch
+                                current: root.projectionInfo.mode
+                                side: root.projectionInfo.side
+                                cursorIndex: (root.cursorActive && root.focusSection === "projectCards") ? root.selectedIndex : -1
+                                sideCursorIndex: (root.cursorActive && root.focusSection === "projectSides") ? root.selectedIndex : -1
+                                foreground: root.fg
+                                accent: root.accentColor
+                                fontFamily: root.uiFontFamily
+                                onCardHovered: function(idx) { root.pointAt("projectCards", idx) }
+                                onSideHovered: function(idx) { root.pointAt("projectSides", idx) }
+                                onLayoutChosen: function(mode) { root.applyProjectionMode(mode, root.projectionInfo.side) }
+                                onSideChosen: function(s) { root.applyProjectionMode("extend", s) }
+                            }
+                        }
+
+                        // ---------- Layout ----------
+                        PanelSeparator {
+                            visible: root.activeTab === "layout" && root.activeConfiguredMonitor !== null && root.layoutShown
+                            foreground: root.fg
+                        }
+
+                        Column {
+                            visible: root.activeTab === "layout" && root.activeConfiguredMonitor !== null && root.layoutShown
                             width: parent.width
                             spacing: Style.space(6)
 
@@ -2623,6 +3366,7 @@ Panel {
                                     hasCursor: layoutRow.hasCursor
                                     shownRects: root.shownRects
                                     mirroredBy: root.mirroredBy
+                                    monitorNumbers: root.monitorNumbers
                                     layoutMovable: root.layoutMovable
                                     hasPendingRects: !!root.pendingRects
                                     activeMonitorName: root.activeLiveMonitor ? root.activeLiveMonitor.name : ""
@@ -2670,6 +3414,103 @@ Panel {
                             }
                         }
 
+                        // ---------- Quick Screen Actions & Edge Crossing (Layout Tab) ----------
+                        PanelSeparator {
+                            visible: root.activeTab === "layout" && root.activeConfiguredMonitor !== null && root.isActiveConnected
+                            foreground: root.fg
+                        }
+
+                        Column {
+                            visible: root.activeTab === "layout" && root.activeConfiguredMonitor !== null && root.isActiveConnected
+                            width: parent.width
+                            spacing: Style.space(8)
+
+                            PanelSectionHeader {
+                                text: "SCREEN ACTIONS"
+                                foreground: root.fg
+                                fontFamily: root.uiFontFamily
+                            }
+
+                            Grid {
+                                id: screenActionsGrid
+                                width: parent.width
+                                columns: root.screenActionsList.length
+                                spacing: Style.spacing.xs
+                                readonly property real cellWidth: (width - spacing * (columns - 1)) / columns
+
+                                Repeater {
+                                    model: root.screenActionsList
+
+                                    delegate: Button {
+                                        id: scrActBtn
+                                        required property var modelData
+                                        required property int index
+
+                                        width: screenActionsGrid.cellWidth
+                                        iconText: modelData.icon
+                                        text: modelData.label
+                                        fontSize: Style.font.caption
+                                        foreground: root.fg
+                                        accent: root.accentColor
+                                        fontFamily: root.uiFontFamily
+                                        horizontalPadding: Style.space(6)
+                                        verticalPadding: Style.space(5)
+                                        bordered: true
+                                        hasCursor: root.cursorActive && root.focusSection === "screenActions" && root.selectedIndex === index
+                                        onHasCursorChanged: if (hasCursor) root.ensureCursorVisible(scrActBtn)
+                                        onHovered: function(h) { if (h) root.pointAt("screenActions", index) }
+                                        onClicked: root.runScreenAction(modelData.id)
+                                    }
+                                }
+                            }
+
+                            Column {
+                                visible: root.layoutMovable
+                                width: parent.width
+                                spacing: Style.space(6)
+
+                                PanelSectionHeader {
+                                    text: "CURSOR AT EDGES"
+                                    foreground: root.fg
+                                    fontFamily: root.uiFontFamily
+                                }
+
+                                Grid {
+                                    id: edgeModeGrid
+                                    width: parent.width
+                                    columns: 2
+                                    spacing: Style.spacing.xs
+                                    readonly property real cellWidth: (width - spacing) / 2
+
+                                    Repeater {
+                                        model: [
+                                            { cross: false, label: "Stops at edge" },
+                                            { cross: true, label: "Crosses over" }
+                                        ]
+
+                                        delegate: Button {
+                                            id: edgePill
+                                            required property var modelData
+                                            required property int index
+
+                                            width: edgeModeGrid.cellWidth
+                                            text: modelData.label
+                                            selected: root.cursorEdgeCrossing === modelData.cross
+                                            fontSize: Style.font.caption
+                                            foreground: root.fg
+                                            accent: root.accentColor
+                                            fontFamily: root.uiFontFamily
+                                            bordered: true
+                                            hasCursor: root.cursorActive && root.focusSection === "edges" && root.selectedIndex === index
+                                            onHasCursorChanged: if (hasCursor) root.ensureCursorVisible(edgePill)
+                                            onHovered: function(h) { if (h) root.pointAt("edges", index) }
+                                            onClicked: root.svc("setCursorEdgeCrossing", modelData.cross)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
                         // ---------- Empty state if no monitor configured ----------
                         PanelSeparator {
                             visible: root.configuredMonitors.length === 0
@@ -2705,12 +3546,12 @@ Panel {
 
                         // ---------- Layout Presets ----------
                         PanelSeparator {
-                            visible: root.activeConfiguredMonitor !== null
+                            visible: root.activeTab === "layout" && root.activeConfiguredMonitor !== null
                             foreground: root.fg
                         }
 
                         Column {
-                            visible: root.activeConfiguredMonitor !== null
+                            visible: root.activeTab === "layout" && root.activeConfiguredMonitor !== null
                             width: parent.width
                             spacing: Style.space(6)
 
@@ -2888,21 +3729,37 @@ Panel {
                         uiFontFamily: root.uiFontFamily
                         presetsList: root.presetsList
                         liveMonitors: root.liveForPresets
+                        allLiveMonitors: root.allLiveForPresets
                         activePresetName: root.activePresetName
                         presetBusy: root.presetBusy
                         presetNameInput: root.presetNameInput
+                        saveDisableInternal: root.saveDisableInternal
+                        saveLockProfile: root.saveLockProfile
+                        canCaptureExternalOnly: root.canCaptureExternalOnly
                         presetStatusMessage: root.presetStatusMessage
+                        pendingDeletePresetName: root.pendingDeletePresetName
+                        renamingPresetName: root.renamingPresetName
+                        renameInput: root.renameInput
                         cursorActive: root.cursorActive
                         focusSection: root.focusSection
                         selectedIndex: root.selectedIndex
                         onNameInputChanged: function(text) { root.presetNameInput = text }
                         onInputFocusChanged: function(focused) { root.presetInputFocused = focused }
                         onSaveRequested: root.savePresetFromUi()
+                        onSaveDisableInternalToggled: root.saveDisableInternal = !root.saveDisableInternal
+                        onSaveLockProfileToggled: root.saveLockProfile = !root.saveLockProfile
                         onApplyRequested: function(name) { root.applyPresetFromUi(name) }
-                        onAutoApplyToggled: function(name, enabled) { root.svc("setPresetAutoApply", name, enabled) }
+                        onAutoApplyToggled: function(name, enabled) {
+                            root.pendingDeletePresetName = ""
+                            root.svc("setPresetAutoApply", name, enabled)
+                        }
+                        onRenameStarted: function(name) { root.startRenamePreset(name) }
+                        onRenameTextEdited: function(text) { root.renameInput = text }
+                        onRenameCommitted: function(oldName, newName) { root.commitRenamePreset(oldName, newName) }
+                        onRenameCancelled: root.cancelRenamePreset()
+                        onDuplicateRequested: function(name) { root.duplicatePresetFromUi(name) }
                         onDeleteRequested: function(name) {
-                            root.svc("deletePreset", name)
-                            root.presetStatusMessage = "Deleted \"" + name + "\""
+                            root.requestDeletePreset(name)
                         }
                         onHoveredItem: function(section, index) { root.pointAt(section, index) }
                         onCursorItemFocused: function(item) { root.ensureCursorVisible(item) }
@@ -2918,12 +3775,35 @@ Panel {
                         shortcutsOn: root.shortcutsOn
                         switchFeedback: root.switchFeedback
                         feedbackOptions: root.feedbackOptions
+                        fullscreenBoost: root.fullscreenBoost
+                        fullscreenBoostVrr: root.fullscreenBoostVrr
+                        fullscreenBoostOnBattery: root.fullscreenBoostOnBattery
+                        nightlightAuto: root.nightlightAuto
+                        cursorEdgeCrossing: root.cursorEdgeCrossing
+                        verticalOrientationRules: root.verticalOrientationRules
+                        verticalWallpaper: root.verticalWallpaper
+                        verticalWallpaperFolder: root.verticalWallpaperFolder
+                        autoIdentifyOnOpen: root.autoIdentifyOnOpen
+                        inactiveDimEnabled: root.inactiveDimEnabled
+                        inactiveDimMinutes: root.inactiveDimMinutes
+                        inactiveDimLevel: root.inactiveDimLevel
                         cursorActive: root.cursorActive
                         focusSection: root.focusSection
                         selectedIndex: root.selectedIndex
                         onShowHzBadgeToggled: root.svc("setShowHzBadge", !root.showHzBadge)
                         onBarShortcutsToggled: root.svc("setBarShortcuts", !root.shortcutsOn)
                         onSwitchFeedbackSelected: function(mode) { root.svc("setSwitchFeedback", mode) }
+                        onFullscreenBoostSelected: function(mode) { root.svc("setFullscreenBoost", mode) }
+                        onFullscreenBoostVrrSelected: function(vrrValue) { root.svc("setFullscreenBoostVrr", vrrValue) }
+                        onFullscreenBoostOnBatteryToggled: root.svc("setFullscreenBoostOnBattery", !root.fullscreenBoostOnBattery)
+                        onNightlightAutoSelected: function(mode) { root.svc("setNightlightAuto", mode) }
+                        onCursorEdgeCrossingToggled: root.svc("setCursorEdgeCrossing", !root.cursorEdgeCrossing)
+                        onVerticalOrientationRulesToggled: root.svc("setVerticalOrientationRules", !root.verticalOrientationRules)
+                        onVerticalWallpaperToggled: root.svc("setVerticalWallpaper", !root.verticalWallpaper)
+                        onAutoIdentifyOnOpenToggled: root.svc("setAutoIdentifyOnOpen", !root.autoIdentifyOnOpen)
+                        onInactiveDimEnabledToggled: root.svc("setInactiveDimEnabled", !root.inactiveDimEnabled)
+                        onInactiveDimMinutesSelected: function(minutes) { root.svc("setInactiveDimMinutes", minutes) }
+                        onInactiveDimLevelSelected: function(level) { root.svc("setInactiveDimLevel", level) }
                         onHoveredItem: function(section, index) { root.pointAt(section, index) }
                         onCursorItemFocused: function(item) { root.ensureCursorVisible(item) }
                     }
@@ -2946,6 +3826,7 @@ Panel {
                         onModeSelected: function(mode) { root.saveEditedMode(mode) }
                         onVrrSelected: function(vrrValue) { root.saveEditedVrr(vrrValue) }
                         onThresholdSelected: function(percent) { root.saveLowBatteryThreshold(percent) }
+                        onBrightnessCapSelected: function(cap) { root.saveLowBatteryBrightnessCap(cap) }
                         onHoveredItem: function(section, index) { root.pointAt(section, index) }
                         onCursorItemFocused: function(item) { root.ensureCursorVisible(item) }
                     }

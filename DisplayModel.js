@@ -657,6 +657,110 @@ function lowestModeForResolution(monitor, width, height) {
     return best.normalized
 }
 
+var ORIENTATIONS = [
+    { transform: 0, degrees: 0, label: "Horizontal (0°)" },
+    { transform: 1, degrees: 90, label: "Vertical 90°" },
+    { transform: 2, degrees: 180, label: "Flipped (180°)" },
+    { transform: 3, degrees: 270, label: "Vertical 270°" }
+]
+
+function isSafeConnectorName(name) {
+    return typeof name === "string" && /^[A-Za-z0-9._-]+$/.test(name)
+}
+
+function isVirtualOutputName(name) {
+    return /^FALLBACK$/i.test(String(name || "").trim())
+}
+
+function numberMonitors(monitors) {
+    var list = []
+    var raw = Array.isArray(monitors) ? monitors : []
+    for (var i = 0; i < raw.length; i++) {
+        var m = raw[i]
+        if (!m || m.disabled === true || !m.name || isVirtualOutputName(m.name)) continue
+        list.push(m)
+    }
+    list.sort(function(a, b) {
+        var ax = Number(a.x) || 0
+        var bx = Number(b.x) || 0
+        if (ax !== bx) return ax - bx
+        var ay = Number(a.y) || 0
+        var by = Number(b.y) || 0
+        if (ay !== by) return ay - by
+        return String(a.name).localeCompare(String(b.name))
+    })
+    var byName = {}
+    for (var j = 0; j < list.length; j++) {
+        byName[String(list[j].name)] = j + 1
+    }
+    return { list: list, byName: byName }
+}
+
+function projectionState(allMonitors) {
+    var list = Array.isArray(allMonitors) ? allMonitors : []
+    var internal = null
+    var externals = []
+    for (var i = 0; i < list.length; i++) {
+        var m = list[i]
+        if (!m || !m.name || isVirtualOutputName(m.name)) continue
+        if (isBuiltInName(m.name)) {
+            if (!internal) internal = m
+        } else {
+            externals.push(m)
+        }
+    }
+
+    var primaryExt = externals.length > 0 ? externals[0] : null
+    var canSwitch = internal !== null && externals.length > 0
+    var externalNames = externals.map(function(e) { return String(e.name) })
+    var side = "right"
+
+    if (internal && primaryExt && internal.disabled !== true && primaryExt.disabled !== true) {
+        var iRect = logicalRect(internal)
+        var eRect = logicalRect(primaryExt)
+        var dx = (eRect.x + eRect.w / 2) - (iRect.x + iRect.w / 2)
+        var dy = (eRect.y + eRect.h / 2) - (iRect.y + iRect.h / 2)
+        if (Math.abs(dx) >= Math.abs(dy)) {
+            side = dx >= 0 ? "right" : "left"
+        } else {
+            side = dy >= 0 ? "down" : "up"
+        }
+    }
+
+    if (!canSwitch) {
+        return {
+            mode: "single",
+            side: side,
+            canSwitch: false,
+            internalName: internal ? String(internal.name) : "",
+            externalNames: externalNames
+        }
+    }
+
+    var intOff = internal.disabled === true
+    var anyExtOn = externals.some(function(e) { return e.disabled !== true })
+    var anyMirrored = list.some(function(m) {
+        return m && m.disabled !== true && m.mirrorOf && m.mirrorOf !== "none"
+    })
+
+    var mode = "extend"
+    if (anyMirrored) {
+        mode = "mirror"
+    } else if (intOff && anyExtOn) {
+        mode = "external"
+    } else if (!intOff && !anyExtOn) {
+        mode = "internal"
+    }
+
+    return {
+        mode: mode,
+        side: side,
+        canSwitch: true,
+        internalName: internal ? String(internal.name) : "",
+        externalNames: externalNames
+    }
+}
+
 function autoDetectMonitor(monitors) {
     if (!Array.isArray(monitors) || monitors.length === 0) return null
     for (var i = 0; i < monitors.length; i++) {
@@ -670,6 +774,11 @@ function autoDetectMonitor(monitors) {
 
 if (typeof module !== "undefined") {
     module.exports = {
+        ORIENTATIONS: ORIENTATIONS,
+        isSafeConnectorName: isSafeConnectorName,
+        isVirtualOutputName: isVirtualOutputName,
+        numberMonitors: numberMonitors,
+        projectionState: projectionState,
         normalizeScale: normalizeScale,
         cleanScale: cleanScale,
         matchingScaleIndex: matchingScaleIndex,

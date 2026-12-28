@@ -1,0 +1,104 @@
+#compdef omarchy-shell
+
+_omarchy_battery_display() {
+    local -a commands profiles durations
+    commands=(
+        'open:Open the display profiles panel'
+        'close:Close the display profiles panel'
+        'show:Open the display profiles panel'
+        'hide:Close the display profiles panel'
+        'toggle:Toggle the display profiles panel'
+        'state:Print current JSON state'
+        'diagnose:Print EDID, VRR, and brightness diagnostics'
+        'doctor:Alias for diagnose'
+        'exportConfig:Export current plugin configuration as JSON'
+        'cycleHz:Cycle refresh rate on monitor'
+        'stepHz:Step refresh rate up or down'
+        'toggleHz:Toggle between AC and Battery refresh rate'
+        'resetHz:Reset monitor back to active power tier'
+        'boostHz:Boost monitor to max Hz for N minutes'
+        'applyProfile:Apply power profile (ac, battery, lowBattery, auto)'
+        'toggleMirror:Toggle internal display mirror mode'
+        'toggleNightlight:Toggle Omarchy Night Light'
+        'setNightlightTemp:Set Night Light color temperature (2500-6000K)'
+        'identify:Flash numbered monitor identification overlays'
+        'project:Open or cycle the Super+P projection overlay'
+        'projectCommit:Apply highlighted projection overlay layout'
+        'projectMode:Apply projection mode (extend, mirror, internal, external)'
+        'rotate:Rotate monitor (0, 90, 180, 270)'
+        'sendWindow:Send active window to target monitor'
+        'sendWorkspace:Move current workspace to target monitor'
+        'setBrightness:Set monitor brightness percentage (1-100)'
+        'setEdgesCrossing:Enable or disable cursor edge crossing'
+        'applyPreset:Apply a saved layout preset by name'
+        'savePreset:Save current layout as a named preset'
+        'renamePreset:Rename a saved preset'
+        'duplicatePreset:Duplicate a saved preset'
+        'deletePreset:Delete a saved preset'
+        'unlockPreset:Unlock active preset Hz/VRR lock'
+        'listPresets:List saved presets as JSON'
+    )
+
+    if (( CURRENT == 2 )); then
+        _values 'target' 'hazem.battery.display'
+        return
+    fi
+
+    if [[ "${words[2]}" != "hazem.battery.display" ]]; then
+        return
+    fi
+
+    if (( CURRENT == 3 )); then
+        _describe 'command' commands
+        return
+    fi
+
+    local cmd="${words[3]}"
+    case "$cmd" in
+        applyProfile)
+            profiles=('ac:AC profile' 'battery:Battery profile' 'lowBattery:Low Battery profile' 'auto:Return to auto-switch')
+            _describe 'profile' profiles
+            ;;
+        projectMode)
+            if (( CURRENT == 4 )); then
+                _values 'mode' 'extend' 'mirror' 'internal' 'external'
+            elif (( CURRENT == 5 )); then
+                _values 'side' 'left' 'right' 'up' 'down'
+            fi
+            ;;
+        setEdgesCrossing)
+            _values 'enabled' 'true' 'false' 'on' 'off'
+            ;;
+        setNightlightTemp)
+            _values 'kelvin' '2500' '3000' '3500' '4000' '4500' '5000' '5500' '6000'
+            ;;
+        cycleHz|stepHz|toggleHz|resetHz|boostHz|rotate|sendWindow|sendWorkspace|setBrightness)
+            if (( CURRENT == 4 )); then
+                local -a mons
+                mons=('focused' 'all')
+                if (( $+commands[hyprctl] && $+commands[jq] )); then
+                    mons+=(${(f)"$(hyprctl monitors -j 2>/dev/null | jq -r '.[].name' 2>/dev/null)"})
+                fi
+                _describe 'monitor' mons
+            elif [[ "$cmd" == "boostHz" && $CURRENT -eq 5 ]]; then
+                durations=('30:30 minutes' '60:1 hour' '120:2 hours')
+                _describe 'minutes' durations
+            elif [[ "$cmd" == "stepHz" && $CURRENT -eq 5 ]]; then
+                _values 'delta' '-1' '1'
+            elif [[ "$cmd" == "rotate" && $CURRENT -eq 5 ]]; then
+                _values 'degrees' '0' '90' '180' '270'
+            elif [[ "$cmd" == "setBrightness" && $CURRENT -eq 5 ]]; then
+                _values 'percent' '10' '25' '50' '75' '100'
+            fi
+            ;;
+        applyPreset|renamePreset|duplicatePreset|deletePreset)
+            if (( CURRENT == 4 && $+commands[jq] )); then
+                local -a presets
+                presets=(${(f)"$(omarchy-shell -q hazem.battery.display listPresets 2>/dev/null | jq -r '.[].name' 2>/dev/null)"})
+                _describe 'preset' presets
+            fi
+            ;;
+    esac
+}
+
+_omarchy_battery_display "$@"

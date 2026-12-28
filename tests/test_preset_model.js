@@ -233,7 +233,119 @@ console.log("==> Running PresetModel unit tests...");
 
     list = PresetModel.removePreset(list, "DESK ALT");
     assert.strictEqual(list.length, 2);
+    // Test 8: Thumbnail model, rename, duplicate, flags, clamshell, lockProfile
     console.log("  ✓ Test 7: upsert, setAutoApply, findAutoPreset, remove, describe passed");
+}
+
+// Test 8: Clamshell (disableInternal) matching, layoutMatches, planApply, and re-enabling internal panel
+{
+    const edpDisabled = Object.assign({}, edpLive, { disabled: true });
+    const extOnly = PresetModel.captureLayout("Docked", [edpLive, hdmiLive], false, { disableInternal: true });
+    assert.strictEqual(extOnly.disableInternal, true);
+    assert.strictEqual(extOnly.mirror, false);
+    assert.strictEqual(extOnly.outputs.length, 1);
+    assert.strictEqual(extOnly.outputs[0].name, "HDMI-A-5");
+    assert.strictEqual(PresetModel.describePreset(extOnly), "1 display · External only");
+
+    // Cannot create disableInternal preset with zero external displays
+    assert.strictEqual(PresetModel.captureLayout("Bad", [edpLive], false, { disableInternal: true }), null);
+
+    // Matches even while built-in panel is active, and plans internal off
+    assert.strictEqual(PresetModel.resolvePreset(extOnly, [edpLive, hdmiLive], matchFn).exact, true);
+    assert.strictEqual(PresetModel.layoutMatches(extOnly, [edpLive, hdmiLive], false, matchFn), false);
+    const disableSteps = PresetModel.planApply(extOnly, [edpLive, hdmiLive], false, matchFn);
+    assert.deepStrictEqual(disableSteps[0], { command: ["omarchy-hyprland-monitor-internal", "off"] });
+    assert.deepStrictEqual(disableSteps[1], { barrier: true });
+
+    // If mirrored first, disables mirror before disabling internal panel
+    const mirrorThenDisable = PresetModel.planApply(extOnly, [edpLive, hdmiLive], true, matchFn);
+    assert.deepStrictEqual(mirrorThenDisable[0], { command: ["omarchy-hyprland-monitor-internal-mirror", "off"] });
+    assert.deepStrictEqual(mirrorThenDisable[1], { barrier: true });
+    assert.deepStrictEqual(mirrorThenDisable[2], { command: ["omarchy-hyprland-monitor-internal", "off"] });
+    assert.deepStrictEqual(mirrorThenDisable[3], { barrier: true });
+
+    // Once built-in panel is disabled, layoutMatches returns true
+    assert.strictEqual(PresetModel.layoutMatches(extOnly, [edpDisabled, hdmiLive], false, matchFn), true);
+    assert.deepStrictEqual(PresetModel.planApply(extOnly, [edpDisabled, hdmiLive], false, matchFn), []);
+
+    // Switching back to a dual preset sees disabled built-in panel and re-enables it
+    const dual = PresetModel.captureLayout("Dual", [edpLive, hdmiLive], false);
+    assert.strictEqual(PresetModel.resolvePreset(dual, [edpDisabled, hdmiLive], matchFn).exact, true);
+    assert.strictEqual(PresetModel.layoutMatches(dual, [edpDisabled, hdmiLive], false, matchFn), false);
+    const enableSteps = PresetModel.planApply(dual, [edpDisabled, hdmiLive], false, matchFn);
+    assert.deepStrictEqual(enableSteps[0], { command: ["omarchy-hyprland-monitor-internal", "on"] });
+    assert.deepStrictEqual(enableSteps[1], { barrier: true });
+
+    console.log("  ✓ Test 8: clamshell disableInternal matching and apply planning passed");
+}
+
+// Test 9: lockProfile mode/vrr capture, renamePreset, duplicatePreset, setPresetFlags, buildThumbnailModel
+{
+    const gaming = PresetModel.captureLayout("Gaming", [edpLive, hdmiLive], false, {
+        lockProfile: true,
+        modesByName: { "eDP-1": "2560x1600@165", "HDMI-A-5": "1920x1080@165" },
+        vrrByName: { "eDP-1": 3, "HDMI-A-5": 1 }
+    });
+    assert.strictEqual(gaming.lockProfile, true);
+    assert.strictEqual(gaming.outputs[0].mode, "2560x1600@165");
+    assert.strictEqual(gaming.outputs[0].vrr, 3);
+    assert.strictEqual(gaming.outputs[0].width, 2560);
+    assert.strictEqual(gaming.outputs[0].height, 1600);
+    assert.strictEqual(gaming.outputs[1].vrr, 1);
+    assert.strictEqual(PresetModel.describePreset(gaming), "2 displays · Extend · Locked Hz");
+
+    // Rename & collision rejection
+    let list = [gaming];
+    list = PresetModel.duplicatePreset(list, "Gaming");
+    assert.strictEqual(list.length, 2);
+    assert.strictEqual(list[1].name, "Gaming Copy");
+    assert.strictEqual(list[1].autoApply, false);
+
+    // Second duplicate gets "Copy 2"
+    list = PresetModel.duplicatePreset(list, "Gaming");
+    assert.strictEqual(list.length, 3);
+    assert.strictEqual(list[2].name, "Gaming Copy 2");
+
+    // Rename succeeds
+    list = PresetModel.renamePreset(list, "Gaming Copy", "FPS");
+    assert.ok(PresetModel.findPresetByName(list, "FPS"));
+    assert.strictEqual(PresetModel.findPresetByName(list, "Gaming Copy"), null);
+
+    // Rename collision rejected
+    const beforeCollision = list.map(p => p.name);
+    list = PresetModel.renamePreset(list, "FPS", "gaming");
+    assert.deepStrictEqual(list.map(p => p.name), beforeCollision);
+
+    // setPresetFlags toggles disableInternal and clears mirror
+    const mirrorPreset = PresetModel.captureLayout("Mir", [edpLive, hdmiLive], true);
+    const flagged = PresetModel.setPresetFlags([mirrorPreset], "Mir", { disableInternal: true, lockProfile: true });
+    assert.strictEqual(flagged[0].disableInternal, true);
+    assert.strictEqual(flagged[0].mirror, false);
+    assert.strictEqual(flagged[0].lockProfile, true);
+
+    // buildThumbnailModel: extended, rotated, mirrored stack
+    const rotatedExt = Object.assign({}, hdmiLive, { transform: 1 });
+    const rotPreset = PresetModel.captureLayout("Portrait", [edpLive, rotatedExt], false);
+    const rotThumb = PresetModel.buildThumbnailModel(rotPreset, [], matchFn);
+    assert.strictEqual(rotThumb.rects.length, 2);
+    assert.strictEqual(rotThumb.disabledBuiltIn, false);
+    // Rotated 1920x1080 @ 1.25 -> 1536x864 swapped to 864x1536
+    assert.strictEqual(rotThumb.rects[1].w, 864);
+    assert.strictEqual(rotThumb.rects[1].h, 1536);
+
+    const mirThumb = PresetModel.buildThumbnailModel(mirrorPreset, [], matchFn);
+    assert.strictEqual(mirThumb.rects.length, 1);
+    assert.deepStrictEqual(mirThumb.mirroredBy["eDP-1"], ["HDMI-A-5"]);
+
+    const clampedThumb = PresetModel.buildThumbnailModel(
+        PresetModel.captureLayout("Ext", [edpLive, hdmiLive], false, { disableInternal: true }),
+        [],
+        matchFn
+    );
+    assert.strictEqual(clampedThumb.disabledBuiltIn, true);
+    assert.strictEqual(clampedThumb.rects.length, 1);
+
+    console.log("  ✓ Test 9: lockProfile, rename, duplicate, flags, and thumbnail model passed");
 }
 
 console.log("==> All PresetModel tests passed successfully!");

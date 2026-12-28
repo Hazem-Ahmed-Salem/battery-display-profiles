@@ -7,7 +7,7 @@ echo "==> Validating Omarchy plugin structure at $PLUGIN_DIR"
 
 # 1. Check required files
 echo "Checking essential files..."
-for file in manifest.json README.md LICENSE BarWidget.qml Service.qml DisplayController.qml BrightnessController.qml PresetController.qml LayoutMap.qml RotateMenu.qml EditModeView.qml ResolutionView.qml AddMonitorView.qml PresetsView.qml PreferencesView.qml DisplayModel.js ProfileModel.js PresetModel.js; do
+for file in manifest.json README.md LICENSE edges.lua BarWidget.qml Service.qml DisplayController.qml BrightnessController.qml PresetController.qml LayoutActionController.qml LayoutMap.qml LayoutIcon.qml LayoutCards.qml IdentifyOverlay.qml ProjectOverlay.qml VerticalWallpaper.qml OrientationSection.qml RotateMenu.qml EditModeView.qml ResolutionView.qml AddMonitorView.qml PresetsView.qml PreferencesView.qml DisplayModel.js ProfileModel.js PresetModel.js NavigationModel.js DimModel.js; do
   if [[ ! -f "$PLUGIN_DIR/$file" ]]; then
     echo "ERROR: Missing required file '$file'" >&2
     exit 1
@@ -61,6 +61,8 @@ fi
 if command -v node >/dev/null 2>&1; then
   node "$PLUGIN_DIR/tests/test_mode_logic.js"
   node "$PLUGIN_DIR/tests/test_preset_model.js"
+  node "$PLUGIN_DIR/tests/test_navigation_model.js"
+  node "$PLUGIN_DIR/tests/test_dim_and_layout.js"
 fi
 
 echo "==> All plugin validation checks passed successfully!"

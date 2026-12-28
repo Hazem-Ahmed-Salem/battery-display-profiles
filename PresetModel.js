@@ -57,7 +57,24 @@ function normalizeTransform(val) {
     return n
 }
 
+function normalizePositiveInt(val) {
+    if (val === null || val === undefined || val === "") return null
+    var n = Number(val)
+    if (!isFinite(n) || n <= 0) return null
+    return Math.round(n)
+}
+
+function coerceVrrSimple(val) {
+    if (val === null || val === undefined || val === "") return null
+    if (val === false) return 0
+    if (val === true) return 1
+    var n = Number(val)
+    if (!isFinite(n) || Math.floor(n) !== n) return null
+    return (n >= 0 && n <= 3) ? n : null
+}
+
 function cloneOutput(out) {
+    var modeStr = trimStr(out.mode).replace(/Hz$/i, "")
     return {
         make: trimStr(out.make),
         model: trimStr(out.model),
@@ -65,7 +82,11 @@ function cloneOutput(out) {
         name: trimStr(out.name),
         position: normalizePosition(out.position),
         scale: normalizeScale(out.scale),
-        transform: normalizeTransform(out.transform)
+        transform: normalizeTransform(out.transform),
+        width: normalizePositiveInt(out.width),
+        height: normalizePositiveInt(out.height),
+        mode: modeStr,
+        vrr: coerceVrrSimple(out.vrr)
     }
 }
 
@@ -83,10 +104,13 @@ function clonePreset(preset) {
         var o = normalizeOutput(rawOuts[i])
         if (o) outs.push(o)
     }
+    var disableInternal = preset.disableInternal === true
     return {
         name: sanitizeName(preset.name),
         autoApply: preset.autoApply === true,
-        mirror: preset.mirror === true,
+        mirror: disableInternal ? false : (preset.mirror === true),
+        disableInternal: disableInternal,
+        lockProfile: preset.lockProfile === true,
         outputs: outs
     }
 }
@@ -124,21 +148,13 @@ function parsePresetList(container) {
     return out
 }
 
-function isWeakSerialSimple(serial) {
-    var s = trimStr(serial)
-    if (s === "" || /^(0x)?0*$/i.test(s)) return true
-    if (/^(none|unknown|n\/a|unspecified|serial)$/i.test(s)) return true
-    var hex = /^0x([0-9a-f]+)$/i.exec(s)
-    var n = hex ? parseInt(hex[1], 16) : (/^\d+$/.test(s) ? Number(s) : NaN)
-    return !isNaN(n) && (n < 0x100 || n === 0x01010101 || n === 0xffffffff)
-}
-
-function outputSignatureToken(item) {
+function outputSignatureToken(item, isWeakSerialFn) {
     var make = trimStr(item && item.make)
     var model = trimStr(item && item.model)
     var serial = trimStr(item && item.serial)
     if (make !== "" || model !== "") {
-        var ser = isWeakSerialSimple(serial) ? "" : serial
+        var weak = (typeof isWeakSerialFn === "function") ? isWeakSerialFn(serial) : (serial === "" || /^0+$/.test(serial))
+        var ser = weak ? "" : serial
         return "id:" + make + "\x1f" + model + "\x1f" + ser
     }
     return "name:" + trimStr(item && item.name)
@@ -156,29 +172,111 @@ function activeLiveMonitors(liveMonitors) {
     return out
 }
 
-function topologySignature(liveMonitors) {
+function topologySignature(liveMonitors, isWeakSerialFn) {
     var active = activeLiveMonitors(liveMonitors)
     var tokens = []
     for (var i = 0; i < active.length; i++) {
-        tokens.push(outputSignatureToken(active[i]))
+        tokens.push(outputSignatureToken(active[i], isWeakSerialFn))
     }
     tokens.sort()
     return tokens.join("\x1e")
 }
 
-function captureLayout(name, liveMonitors, mirrored) {
+function activeExternalMonitors(liveMonitors) {
+    var active = activeLiveMonitors(liveMonitors)
+    var out = []
+    for (var i = 0; i < active.length; i++) {
+        if (!isBuiltInName(active[i].name)) {
+            out.push(active[i])
+        }
+    }
+    return out
+}
+
+function findBuiltInMonitor(liveMonitors) {
+    var list = Array.isArray(liveMonitors) ? liveMonitors : []
+    for (var i = 0; i < list.length; i++) {
+        var mon = list[i]
+        if (mon && typeof mon === "object" && isBuiltInName(mon.name)) {
+            return mon
+        }
+    }
+    return null
+}
+
+function presetHasBuiltIn(preset) {
+    if (!preset || !Array.isArray(preset.outputs)) return false
+    for (var i = 0; i < preset.outputs.length; i++) {
+        if (isBuiltInName(preset.outputs[i] && preset.outputs[i].name)) {
+            return true
+        }
+    }
+    return false
+}
+
+function candidatesForPreset(preset, liveMonitors) {
+    var list = Array.isArray(liveMonitors) ? liveMonitors : []
+    if (preset && preset.disableInternal === true) {
+        return activeExternalMonitors(list)
+    }
+    var out = []
+    var includeDisabledBuiltIn = presetHasBuiltIn(preset)
+    for (var i = 0; i < list.length; i++) {
+        var mon = list[i]
+        if (!mon || typeof mon !== "object") continue
+        if (mon.disabled === true) {
+            if (includeDisabledBuiltIn && isBuiltInName(mon.name)) {
+                out.push(mon)
+            }
+            continue
+        }
+        out.push(mon)
+    }
+    return out
+}
+
+function formatMonitorMode(mon) {
+    if (!mon || typeof mon !== "object") return ""
+    var w = normalizePositiveInt(mon.width)
+    var h = normalizePositiveInt(mon.height)
+    var hz = Number(mon.refreshRate)
+    if (!w || !h || !isFinite(hz) || hz <= 0) return ""
+    var cleanHz = Math.abs(hz - Math.round(hz)) < 0.05
+        ? String(Math.round(hz))
+        : String(Number(hz.toFixed(2)))
+    return w + "x" + h + "@" + cleanHz
+}
+
+function captureLayout(name, liveMonitors, mirrored, options) {
     var cleanName = sanitizeName(name)
     if (cleanName === "") return null
-    var active = activeLiveMonitors(liveMonitors)
-    if (active.length === 0) return null
+    var opts = (options && typeof options === "object") ? options : {}
+    var disableInternal = opts.disableInternal === true
+    var lockProfile = opts.lockProfile === true
+    var source = disableInternal ? activeExternalMonitors(liveMonitors) : activeLiveMonitors(liveMonitors)
+    if (source.length === 0) return null
 
-    var isMirrored = Boolean(mirrored)
+    var isMirrored = disableInternal ? false : Boolean(mirrored)
+    var modeMap = (opts.modesByName && typeof opts.modesByName === "object") ? opts.modesByName : {}
+    var vrrMap = (opts.vrrByName && typeof opts.vrrByName === "object") ? opts.vrrByName : {}
+
     var outputs = []
-    for (var i = 0; i < active.length; i++) {
-        var mon = active[i]
+    for (var i = 0; i < source.length; i++) {
+        var mon = source[i]
         var monName = trimStr(mon.name)
-        var monMirrored = (mon.mirrorOf && mon.mirrorOf !== "none") ||
+        var monMirrored = !disableInternal && (
+            (mon.mirrorOf && mon.mirrorOf !== "none") ||
             (isMirrored && !isBuiltInName(monName))
+        )
+        var lockedMode = ""
+        var lockedVrr = null
+        if (lockProfile) {
+            var overrideMode = trimStr(modeMap[monName]).replace(/Hz$/i, "")
+            lockedMode = overrideMode !== "" ? overrideMode : formatMonitorMode(mon)
+            if (vrrMap.hasOwnProperty(monName)) {
+                lockedVrr = coerceVrrSimple(vrrMap[monName])
+            }
+        }
         outputs.push({
             make: trimStr(mon.make),
             model: trimStr(mon.model),
@@ -186,7 +284,11 @@ function captureLayout(name, liveMonitors, mirrored) {
             name: monName,
             position: monMirrored ? null : ((Number(mon.x) || 0) + "x" + (Number(mon.y) || 0)),
             scale: monMirrored ? null : normalizeScale(mon.scale),
-            transform: monMirrored ? null : normalizeTransform(mon.transform)
+            transform: monMirrored ? null : normalizeTransform(mon.transform),
+            width: normalizePositiveInt(mon.width),
+            height: normalizePositiveInt(mon.height),
+            mode: lockedMode,
+            vrr: lockedVrr
         })
     }
 
@@ -194,6 +296,8 @@ function captureLayout(name, liveMonitors, mirrored) {
         name: cleanName,
         autoApply: false,
         mirror: isMirrored,
+        disableInternal: disableInternal,
+        lockProfile: lockProfile,
         outputs: outputs
     }
 }
@@ -202,8 +306,8 @@ function resolvePreset(preset, liveMonitors, matchFn) {
     if (!preset || !Array.isArray(preset.outputs) || preset.outputs.length === 0 || typeof matchFn !== "function") {
         return { exact: false, byIndex: {} }
     }
-    var active = activeLiveMonitors(liveMonitors)
-    if (active.length !== preset.outputs.length) {
+    var candidates = candidatesForPreset(preset, liveMonitors)
+    if (candidates.length !== preset.outputs.length) {
         return { exact: false, byIndex: {} }
     }
 
@@ -222,7 +326,7 @@ function resolvePreset(preset, liveMonitors, matchFn) {
         })
     }
 
-    var matchRes = matchFn(synthetic, active)
+    var matchRes = matchFn(synthetic, candidates)
     var byIndex = {}
     var matchedCount = 0
     for (var j = 0; j < synthetic.length; j++) {
@@ -279,12 +383,20 @@ function layoutMatches(preset, liveMonitors, mirrored, matchFn) {
     if (!preset) return false
     var res = resolvePreset(preset, liveMonitors, matchFn)
     if (!res.exact) return false
-    if (Boolean(preset.mirror) !== Boolean(mirrored)) return false
+
+    if (preset.disableInternal === true) {
+        var builtIn = findBuiltInMonitor(liveMonitors)
+        if (builtIn && builtIn.disabled !== true) return false
+        if (Boolean(mirrored)) return false
+    } else if (Boolean(preset.mirror) !== Boolean(mirrored)) {
+        return false
+    }
 
     for (var i = 0; i < preset.outputs.length; i++) {
         var out = preset.outputs[i]
         var mon = res.byIndex[i]
         if (!mon) return false
+        if (preset.disableInternal !== true && mon.disabled === true) return false
         if (preset.mirror && !isBuiltInName(mon.name)) continue
         if (!scaleMatches(mon.scale, out.scale)) return false
         if (!transformMatches(mon.transform, out.transform)) return false
@@ -324,12 +436,42 @@ function planApply(preset, liveMonitors, mirrored, matchFn) {
     if (!res.exact) return null
 
     var steps = []
-    var mirrorChanged = Boolean(preset.mirror) !== Boolean(mirrored)
-    if (mirrorChanged) {
-        steps.push({
-            command: ["omarchy-hyprland-monitor-internal-mirror", preset.mirror ? "on" : "off"]
-        })
-        steps.push({ barrier: true })
+    if (preset.disableInternal === true) {
+        if (Boolean(mirrored)) {
+            steps.push({
+                command: ["omarchy-hyprland-monitor-internal-mirror", "off"]
+            })
+            steps.push({ barrier: true })
+        }
+        var builtInToDisable = findBuiltInMonitor(liveMonitors)
+        if (builtInToDisable && builtInToDisable.disabled !== true) {
+            steps.push({
+                command: ["omarchy-hyprland-monitor-internal", "off"]
+            })
+            steps.push({ barrier: true })
+        }
+    } else {
+        var builtInToEnable = null
+        for (var b = 0; b < preset.outputs.length; b++) {
+            var cand = res.byIndex[b]
+            if (cand && isBuiltInName(cand.name) && cand.disabled === true) {
+                builtInToEnable = cand
+                break
+            }
+        }
+        if (builtInToEnable) {
+            steps.push({
+                command: ["omarchy-hyprland-monitor-internal", "on"]
+            })
+            steps.push({ barrier: true })
+        }
+        var mirrorChanged = Boolean(preset.mirror) !== Boolean(mirrored)
+        if (mirrorChanged) {
+            steps.push({
+                command: ["omarchy-hyprland-monitor-internal-mirror", preset.mirror ? "on" : "off"]
+            })
+            steps.push({ barrier: true })
+        }
     }
 
     var needsLayout = false
@@ -392,7 +534,7 @@ function upsertPreset(list, preset) {
     return current
 }
 
-function setAutoApply(list, name, on, matchFn) {
+function setAutoApply(list, name, on, matchFn, isWeakSerialFn) {
     var key = sanitizeName(name).toLowerCase()
     var enabled = Boolean(on)
     var current = Array.isArray(list) ? list.map(clonePreset) : []
@@ -407,10 +549,10 @@ function setAutoApply(list, name, on, matchFn) {
 
     current[targetIdx].autoApply = enabled
     if (enabled) {
-        var targetSig = topologySignature(current[targetIdx].outputs)
+        var targetSig = topologySignature(current[targetIdx].outputs, isWeakSerialFn)
         for (var j = 0; j < current.length; j++) {
             if (j === targetIdx || !current[j].autoApply) continue
-            if (topologySignature(current[j].outputs) === targetSig) {
+            if (topologySignature(current[j].outputs, isWeakSerialFn) === targetSig) {
                 current[j].autoApply = false
             }
         }
@@ -430,11 +572,164 @@ function removePreset(list, name) {
     return out
 }
 
+function renamePreset(list, oldName, newName) {
+    var oldKey = sanitizeName(oldName).toLowerCase()
+    var cleanNew = sanitizeName(newName)
+    var current = Array.isArray(list) ? list.map(clonePreset) : []
+    if (oldKey === "" || cleanNew === "") return current
+    var newKey = cleanNew.toLowerCase()
+    var targetIdx = -1
+    for (var i = 0; i < current.length; i++) {
+        var k = current[i].name.toLowerCase()
+        if (k === oldKey) targetIdx = i
+        else if (k === newKey) return current // collision with another preset
+    }
+    if (targetIdx < 0) return current
+    current[targetIdx].name = cleanNew
+    return current
+}
+
+function nextCopyName(list, sourceName) {
+    var base = sanitizeName(sourceName)
+    if (base === "") return ""
+    var used = {}
+    var arr = Array.isArray(list) ? list : []
+    for (var i = 0; i < arr.length; i++) {
+        if (arr[i] && arr[i].name) used[sanitizeName(arr[i].name).toLowerCase()] = true
+    }
+    var suffix = " Copy"
+    var candidate = sanitizeName(base.slice(0, Math.max(1, MAX_NAME_LENGTH - suffix.length)).trim() + suffix)
+    if (candidate !== "" && !used[candidate.toLowerCase()]) return candidate
+    for (var n = 2; n <= MAX_PRESETS + 2; n++) {
+        var numSuffix = " Copy " + n
+        var c = sanitizeName(base.slice(0, Math.max(1, MAX_NAME_LENGTH - numSuffix.length)).trim() + numSuffix)
+        if (c !== "" && !used[c.toLowerCase()]) return c
+    }
+    return ""
+}
+
+function duplicatePreset(list, sourceName) {
+    var current = Array.isArray(list) ? list.map(clonePreset) : []
+    if (current.length >= MAX_PRESETS) return current
+    var src = findPresetByName(current, sourceName)
+    if (!src) return current
+    var copyName = nextCopyName(current, src.name)
+    if (copyName === "") return current
+    var copy = clonePreset(src)
+    copy.name = copyName
+    copy.autoApply = false
+    current.push(copy)
+    return current
+}
+
+function setPresetFlags(list, name, flags) {
+    var key = sanitizeName(name).toLowerCase()
+    var opts = (flags && typeof flags === "object") ? flags : {}
+    var current = Array.isArray(list) ? list.map(clonePreset) : []
+    for (var i = 0; i < current.length; i++) {
+        if (current[i].name.toLowerCase() !== key) continue
+        if (opts.hasOwnProperty("disableInternal")) {
+            current[i].disableInternal = Boolean(opts.disableInternal)
+            if (current[i].disableInternal) current[i].mirror = false
+        }
+        if (opts.hasOwnProperty("lockProfile")) {
+            current[i].lockProfile = Boolean(opts.lockProfile)
+        }
+        break
+    }
+    return current
+}
+
+function buildThumbnailModel(preset, allMonitors, matchFn) {
+    var empty = { rects: [], mirroredBy: {}, disabledBuiltIn: false }
+    if (!preset || !Array.isArray(preset.outputs) || preset.outputs.length === 0) return empty
+
+    var matchedByIdx = {}
+    var liveList = Array.isArray(allMonitors) ? allMonitors : []
+    if (typeof matchFn === "function" && liveList.length > 0) {
+        var synth = []
+        for (var s = 0; s < preset.outputs.length; s++) {
+            var so = preset.outputs[s]
+            synth.push({
+                id: "t-" + s,
+                name: so.name,
+                make: so.make,
+                model: so.model,
+                serial: so.serial,
+                enabled: true,
+                acMode: "",
+                batteryMode: ""
+            })
+        }
+        var mRes = matchFn(synth, liveList)
+        for (var m = 0; m < synth.length; m++) {
+            if (mRes.byId[synth[m].id]) matchedByIdx[m] = mRes.byId[synth[m].id]
+        }
+    }
+
+    var rects = []
+    var mirroredBy = {}
+    var mirrorHost = ""
+    if (preset.mirror === true) {
+        for (var h = 0; h < preset.outputs.length; h++) {
+            if (isBuiltInName(preset.outputs[h].name)) {
+                mirrorHost = trimStr(preset.outputs[h].name)
+                break
+            }
+        }
+        if (mirrorHost === "") mirrorHost = trimStr(preset.outputs[0].name)
+    }
+
+    var cursorX = 0
+    for (var i = 0; i < preset.outputs.length; i++) {
+        var out = preset.outputs[i]
+        var label = trimStr(out.name) || ("Display " + (i + 1))
+        if (preset.mirror === true && label !== mirrorHost) {
+            if (!mirroredBy[mirrorHost]) mirroredBy[mirrorHost] = []
+            mirroredBy[mirrorHost].push(label)
+            continue
+        }
+
+        var live = matchedByIdx[i] || null
+        var rawW = normalizePositiveInt(out.width) || (live ? normalizePositiveInt(live.width) : null) || 1920
+        var rawH = normalizePositiveInt(out.height) || (live ? normalizePositiveInt(live.height) : null) || 1080
+        var sc = normalizeScale(out.scale) || (live ? normalizeScale(live.scale) : null) || 1
+        var w = Math.max(100, Math.round(rawW / sc))
+        var h = Math.max(100, Math.round(rawH / sc))
+        var tr = normalizeTransform(out.transform)
+        if (tr !== null && tr % 2 === 1) {
+            var tmp = w
+            w = h
+            h = tmp
+        }
+
+        var px = cursorX
+        var py = 0
+        var posMatch = /^(-?\d+)x(-?\d+)$/.exec(trimStr(out.position))
+        if (posMatch) {
+            px = Number(posMatch[1])
+            py = Number(posMatch[2])
+        } else {
+            cursorX += w
+        }
+
+        rects.push({ name: label, x: px, y: py, w: w, h: h })
+    }
+
+    return {
+        rects: rects,
+        mirroredBy: mirroredBy,
+        disabledBuiltIn: preset.disableInternal === true
+    }
+}
+
 function describePreset(preset) {
     if (!preset) return ""
     var n = Array.isArray(preset.outputs) ? preset.outputs.length : 0
     var parts = [n + (n === 1 ? " display" : " displays")]
-    parts.push(preset.mirror ? "Mirror" : "Extend")
+    if (preset.disableInternal) parts.push("External only")
+    else parts.push(preset.mirror ? "Mirror" : "Extend")
+    if (preset.lockProfile) parts.push("Locked Hz")
     if (preset.autoApply) parts.push("Auto")
     return parts.join(" · ")
 }
@@ -466,6 +761,11 @@ if (typeof module !== "undefined") {
         upsertPreset: upsertPreset,
         setAutoApply: setAutoApply,
         removePreset: removePreset,
+        renamePreset: renamePreset,
+        nextCopyName: nextCopyName,
+        duplicatePreset: duplicatePreset,
+        setPresetFlags: setPresetFlags,
+        buildThumbnailModel: buildThumbnailModel,
         describePreset: describePreset
     }
 }

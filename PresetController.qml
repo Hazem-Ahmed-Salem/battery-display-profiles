@@ -16,9 +16,18 @@ Item {
     property bool waitingForDiscovery: false
     property bool mirrorJustToggled: false
     property bool mirrorToggledOnce: false
+    property bool internalJustToggled: false
+    property bool internalToggledOnce: false
 
     signal presetApplied(string name)
     signal presetFailed(string name, string reason)
+
+    function monitorPool() {
+        if (!root.displayController) return []
+        var all = root.displayController.allMonitors
+        if (Array.isArray(all) && all.length > 0) return all
+        return root.displayController.monitors || []
+    }
 
     function isMirrored(monitors) {
         var list = Array.isArray(monitors) ? monitors : []
@@ -45,7 +54,7 @@ Item {
             return false
         }
 
-        var live = root.displayController.monitors || []
+        var live = root.monitorPool()
         var curMirrored = (mirrored !== undefined && mirrored !== null)
             ? Boolean(mirrored)
             : root.isMirrored(live)
@@ -80,6 +89,8 @@ Item {
         root.waitingForDiscovery = false
         root.mirrorJustToggled = false
         root.mirrorToggledOnce = false
+        root.internalJustToggled = false
+        root.internalToggledOnce = false
 
         console.log("[Battery Display Profiles] Applying preset:", normalized.name, "(" + plan.length + " step(s))")
         root.runNextStep()
@@ -96,6 +107,8 @@ Item {
         root.waitingForDiscovery = false
         root.mirrorJustToggled = false
         root.mirrorToggledOnce = false
+        root.internalJustToggled = false
+        root.internalToggledOnce = false
 
         if (ok) {
             console.log("[Battery Display Profiles] Preset applied and verified:", name)
@@ -119,8 +132,9 @@ Item {
         var step = root.steps.shift()
 
         if (step.barrier) {
-            root.phase = root.mirrorJustToggled ? "replan" : "barrier"
+            root.phase = (root.mirrorJustToggled || root.internalJustToggled) ? "replan" : "barrier"
             root.mirrorJustToggled = false
+            root.internalJustToggled = false
             root.waitingForDiscovery = true
             root.displayController.discoverMonitors()
             return
@@ -129,7 +143,7 @@ Item {
         if (step.layout) {
             let cmd = PresetModel.buildLayoutCommand(
                 root.activePreset,
-                root.displayController.monitors || [],
+                root.monitorPool(),
                 ProfileModel.matchMonitors
             )
             if (!cmd) {
@@ -151,6 +165,13 @@ Item {
                 }
                 root.mirrorJustToggled = true
                 root.mirrorToggledOnce = true
+            } else if (step.command[0] === "omarchy-hyprland-monitor-internal") {
+                if (root.internalToggledOnce) {
+                    root.finish(false, "internal display toggle loop prevented")
+                    return
+                }
+                root.internalJustToggled = true
+                root.internalToggledOnce = true
             }
             root.phase = "stepping"
             console.log("[Battery Display Profiles] Preset step:", step.command.join(" "))
@@ -169,21 +190,18 @@ Item {
             if (!root.busy || !root.waitingForDiscovery) return
             root.waitingForDiscovery = false
 
-            var curMirrored = root.isMirrored(monitors)
+            var pool = root.monitorPool()
+            var curMirrored = root.isMirrored(pool)
 
             if (root.phase === "replan") {
-                if (curMirrored !== Boolean(root.activePreset.mirror)) {
-                    root.finish(false, "mirror toggle did not take effect")
-                    return
-                }
                 let replan = PresetModel.planApply(
                     root.activePreset,
-                    monitors,
+                    pool,
                     curMirrored,
                     ProfileModel.matchMonitors
                 )
                 if (!replan) {
-                    root.finish(false, "monitor set changed during mirror toggle")
+                    root.finish(false, "monitor set changed during layout transition")
                     return
                 }
                 root.steps = replan
@@ -199,7 +217,7 @@ Item {
             if (root.phase === "verify") {
                 let matched = PresetModel.layoutMatches(
                     root.activePreset,
-                    monitors,
+                    pool,
                     curMirrored,
                     ProfileModel.matchMonitors
                 )

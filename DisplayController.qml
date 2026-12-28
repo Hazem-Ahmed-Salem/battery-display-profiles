@@ -7,6 +7,7 @@ Item {
     id: root
 
     property var monitors: []
+    property var allMonitors: []
     property bool pendingRediscovery: false
 
     readonly property bool busy:
@@ -58,7 +59,7 @@ Item {
         pendingDiscoveryMonitors = null
         pendingDiscoveryError = ""
 
-        commandProcess.command = ["hyprctl", "monitors", "-j"]
+        commandProcess.command = ["hyprctl", "monitors", "all", "-j"]
 
         console.log("[Battery Display Profiles] Discovering monitors...")
 
@@ -490,8 +491,20 @@ Item {
             return
         }
 
-        monitors =
-            pendingDiscoveryMonitors
+        var rawList = pendingDiscoveryMonitors
+        var fullList = []
+        var activeList = []
+        for (let a = 0; a < rawList.length; a++) {
+            let mon = rawList[a]
+            if (!mon || DisplayModel.isVirtualOutputName(mon.name)) continue
+            fullList.push(mon)
+            if (mon.disabled !== true) {
+                activeList.push(mon)
+            }
+        }
+
+        allMonitors = fullList
+        monitors = activeList
 
         pendingDiscoveryMonitors =
             null
@@ -577,6 +590,14 @@ Item {
                     "[Battery Display Profiles] VRR not supported or not honoured on",
                     monitorName,
                     "(vrr=" + targetMonitor.vrr + ")"
+                )
+            } else if (requestedVrr === 2 || requestedVrr === 3) {
+                console.log(
+                    "[Battery Display Profiles] Conditional VRR mode",
+                    requestedVrr,
+                    "requested on",
+                    monitorName,
+                    "(hyprctl monitors -j only reports active boolean vrr=" + targetMonitor.vrr + "; accepted)"
                 )
             }
 
