@@ -20,6 +20,7 @@ Item {
     property string pendingMirror: ""
     property string currentActionLabel: ""
     property string actionErrorMessage: ""
+    property string pendingRecoveryScript: ""
 
     signal discoveryRequested()
     signal actionFailed(string label, string error)
@@ -100,14 +101,16 @@ Item {
         root.actionErrorMessage = ""
     }
 
-    function runAction(command, label) {
+    function runAction(command, label, recoveryScript) {
         var actionLabel = label || "Display action"
+        var recovery = typeof recoveryScript === "string" ? recoveryScript : ""
         if (root.busy) {
-            queuedActions = queuedActions.concat([{ command: command, label: actionLabel }])
+            queuedActions = queuedActions.concat([{ command: command, label: actionLabel, recoveryScript: recovery }])
             return
         }
         root.actionErrorMessage = ""
         root.currentActionLabel = actionLabel
+        root.pendingRecoveryScript = recovery
         actionProc.command = command
         actionProc.running = true
     }
@@ -126,6 +129,7 @@ Item {
         }
         queuedActions = queuedActions.slice(1)
         root.currentActionLabel = next.label || "Display action"
+        root.pendingRecoveryScript = typeof next.recoveryScript === "string" ? next.recoveryScript : ""
         actionProc.command = next.command
         actionProc.running = true
     }
@@ -164,6 +168,7 @@ Item {
         if (rects && !DisplayModel.sameLayout(rects, DisplayModel.normalizeLayout(DisplayModel.copyRects(layoutRects)))) {
             pendingRects = rects
             root.currentActionLabel = "Layout"
+            root.pendingRecoveryScript = ""
             actionProc.command = layoutCommand(rects)
             actionProc.running = true
         } else {
@@ -239,7 +244,16 @@ Item {
             'mirror_flag="$HOME/.local/state/omarchy/toggles/hypr/internal-monitor-mirror.lua"\n' +
             'disable_flag="$HOME/.local/state/omarchy/toggles/hypr/internal-monitor-disable.lua"\n' +
             'clear_mirror() { if [[ -f "$mirror_flag" ]]; then omarchy-hyprland-monitor-internal-mirror off; sleep 0.25; fi; }\n' +
-            'ensure_internal() { if [[ -f "$disable_flag" ]]; then omarchy-hyprland-monitor-internal on; wait_active "$INT_MON" || true; sleep 0.3; else omarchy-hyprland-monitor-internal on; wait_active "$INT_MON" || true; fi; }\n' +
+            'ensure_internal() {\n' +
+            '  local had_disable=0\n' +
+            '  [[ -f "$disable_flag" ]] && had_disable=1\n' +
+            '  omarchy-hyprland-monitor-internal on || { echo "Failed to enable internal monitor" >&2; return 1; }\n' +
+            '  wait_active "$INT_MON" || { echo "Internal monitor did not activate" >&2; return 1; }\n' +
+            '  if (( had_disable )); then\n' +
+            '    sleep 0.3\n' +
+            '    wait_active "$INT_MON" || { echo "Internal monitor did not stay active" >&2; return 1; }\n' +
+            '  fi\n' +
+            '}\n' +
             'INT_MON="$1"; EXT_MON="$2"; SIDE="$3"; EXT_LUA="$4"\n'
 
         if (cleanMode === "mirror") {
@@ -249,7 +263,7 @@ Item {
             let extLua = extMon ? reenableMonitorLua(extMon, extPos) : ""
             let mirrorScript = helpers +
                 'if [[ -n "$EXT_LUA" ]]; then hyprctl eval "$EXT_LUA" >/dev/null || exit 1; wait_active "$EXT_MON" || exit 1; fi\n' +
-                'ensure_internal\n' +
+                'ensure_internal || exit 1\n' +
                 'omarchy-hyprland-monitor-internal-mirror on\n'
             pendingMirror = "on"
             runAction(["bash", "-c", mirrorScript, "proj-mirror", internal, ext, cleanSide, extLua], "Mirror")
@@ -258,17 +272,51 @@ Item {
 
         if (cleanMode === "internal") {
             let disableLines = ""
+            let restoreLines = ""
+            let disabledCount = 0
             for (let i = 0; i < proj.externalNames.length; i++) {
                 let en = proj.externalNames[i]
                 if (!DisplayModel.isSafeConnectorName(en)) continue
-                disableLines += 'hyprctl eval \'hl.monitor({ output = "' + en + '", disabled = true })\' >/dev/null || exit 1\n'
+                let em = null
+                for (let j = 0; j < list.length; j++) {
+                    if (list[j] && list[j].name === en) { em = list[j]; break }
+                }
+                let emPos = (em && isFinite(Number(em.x)) && isFinite(Number(em.y)))
+                    ? (Math.round(Number(em.x)) + "x" + Math.round(Number(em.y)))
+                    : "auto"
+                let restoreLua = em ? reenableMonitorLua(em, emPos) : ""
+                if (restoreLua !== "") {
+                    restoreLines += '  hyprctl eval \'' + restoreLua + '\' >/dev/null 2>&1 || true\n'
+                }
+                disableLines += 'hyprctl eval \'hl.monitor({ output = "' + en + '", disabled = true })\' >/dev/null || { restore_externals; exit 1; }\n'
+                disabledCount++
             }
+            let restoreFn =
+                'restore_externals() {\n' +
+                (restoreLines !== "" ? restoreLines : '  :\n') +
+                '}\n'
+            let postCheck = disabledCount > 0
+                ? ('sleep 0.25\n' +
+                   'if ! wait_active "$INT_MON"; then\n' +
+                   '  restore_externals\n' +
+                   '  echo "Internal monitor did not stay active after disabling external displays" >&2\n' +
+                   '  exit 1\n' +
+                   'fi\n')
+                : ""
             let internalScript = helpers +
+                restoreFn +
                 'clear_mirror\n' +
-                'ensure_internal\n' +
-                disableLines
+                'ensure_internal || exit 1\n' +
+                disableLines +
+                postCheck
+            let recoveryScript = restoreLines !== ""
+                ? ('set -u\n' +
+                   'if ! hyprctl monitors all -j 2>/dev/null | jq -e "any(.[]; .disabled == false)" >/dev/null 2>&1; then\n' +
+                   restoreLines +
+                   'fi\n')
+                : ""
             pendingMirror = "off"
-            runAction(["bash", "-c", internalScript, "proj-internal", internal, ext, cleanSide, ""], "Laptop only")
+            runAction(["bash", "-c", internalScript, "proj-internal", internal, ext, cleanSide, ""], "Laptop only", recoveryScript)
             return true
         }
 
@@ -296,7 +344,7 @@ Item {
             let extendLua = extMon ? reenableMonitorLua(extMon, "auto-" + cleanSide) : ""
             let extendScript = helpers +
                 'clear_mirror\n' +
-                'ensure_internal\n' +
+                'ensure_internal || exit 1\n' +
                 'if ! hyprctl monitors all -j 2>/dev/null | jq -e --arg n "$EXT_MON" "any(.[]; .name == \\$n and .disabled == false)" >/dev/null 2>&1; then\n' +
                 '  if [[ -n "$EXT_LUA" ]]; then hyprctl eval "$EXT_LUA" >/dev/null || exit 1; fi\n' +
                 'fi\n' +
@@ -363,7 +411,9 @@ Item {
         stderr: StdioCollector { id: actionStderr; waitForEnd: true }
         onExited: function(exitCode) {
             var label = root.currentActionLabel || "Display action"
+            var recoveryScript = root.pendingRecoveryScript
             root.currentActionLabel = ""
+            root.pendingRecoveryScript = ""
             if (exitCode !== 0) {
                 let err = String(actionStderr.text || "").trim()
                 if (err === "") err = "exit code " + exitCode
@@ -377,11 +427,30 @@ Item {
                 root.pendingRects = null
                 root.pendingMirror = ""
                 root.actionFailed(label, err)
+                if (recoveryScript !== "" && !recoveryProc.running) {
+                    recoveryProc.command = ["bash", "-c", recoveryScript, "display-recovery"]
+                    recoveryProc.running = true
+                }
                 Qt.callLater(function() { root.discoveryRequested() })
                 return
             }
             root.actionErrorMessage = ""
             Qt.callLater(root.runNextAction)
+        }
+    }
+
+    Process {
+        id: recoveryProc
+        stdout: StdioCollector { waitForEnd: true }
+        stderr: StdioCollector { id: recoveryStderr; waitForEnd: true }
+        onExited: function(exitCode) {
+            if (exitCode !== 0) {
+                console.warn(
+                    "[Battery Display Profiles] Display recovery failed:",
+                    String(recoveryStderr.text || "").trim() || ("exit code " + exitCode)
+                )
+            }
+            Qt.callLater(function() { root.discoveryRequested() })
         }
     }
 
