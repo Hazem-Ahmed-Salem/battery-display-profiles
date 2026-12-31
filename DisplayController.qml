@@ -21,9 +21,12 @@ Item {
 
     property var pendingDiscoveryMonitors: null
     property string pendingDiscoveryError: ""
+    property int nextDiscoveryId: 0
+    property int activeDiscoveryId: 0
+    property int pendingRediscoveryId: 0
 
-    signal discoveryCompleted(var monitors)
-    signal discoveryFailed(string error)
+    signal discoveryCompleted(var monitors, int requestId)
+    signal discoveryFailed(string error, int requestId)
 
     signal modeApplied(
         string monitorName,
@@ -41,7 +44,10 @@ Item {
      * ---------------------------------------------------------
      */
 
-    function discoverMonitors() {
+    function discoverMonitors(requestedId) {
+        var reqId = (requestedId !== undefined && Number(requestedId) > 0)
+            ? Math.floor(Number(requestedId))
+            : 0
         if (commandProcess.running) {
             if (!pendingRediscovery) {
                 console.log(
@@ -51,10 +57,15 @@ Item {
                 )
             }
             pendingRediscovery = true
-            return false
+            if (reqId > 0) {
+                pendingRediscoveryId = reqId
+            }
+            return reqId > 0 ? reqId : true
         }
 
         pendingRediscovery = false
+        pendingRediscoveryId = 0
+        activeDiscoveryId = reqId > 0 ? reqId : ++nextDiscoveryId
         operation = "discover"
         pendingDiscoveryMonitors = null
         pendingDiscoveryError = ""
@@ -64,14 +75,16 @@ Item {
         console.log("[Battery Display Profiles] Discovering monitors...")
 
         commandProcess.running = true
-        return true
+        return activeDiscoveryId
     }
 
     function flushPendingRediscovery() {
         if (pendingRediscovery && !commandProcess.running) {
+            let nextId = pendingRediscoveryId
             pendingRediscovery = false
+            pendingRediscoveryId = 0
             console.log("[Battery Display Profiles] Running queued follow-up discovery...")
-            discoverMonitors()
+            discoverMonitors(nextId)
         }
     }
 
@@ -485,7 +498,8 @@ Item {
             }
 
             discoveryFailed(
-                error
+                error,
+                activeDiscoveryId
             )
 
             return
@@ -532,7 +546,8 @@ Item {
          * Process operation.
          */
         discoveryCompleted(
-            monitors
+            monitors,
+            activeDiscoveryId
         )
     }
 
@@ -751,7 +766,10 @@ Item {
                 "[Battery Display Profiles] Mode command succeeded. Verifying..."
             )
 
-            discoverMonitors()
+            let verifyId = pendingRediscoveryId
+            pendingRediscovery = false
+            pendingRediscoveryId = 0
+            discoverMonitors(verifyId)
 
             return
         }

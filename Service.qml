@@ -80,6 +80,10 @@ Item {
     property string pendingDimmedWriteText: ""
     readonly property bool layoutActionBusy: svcLayoutActions.busy
     readonly property string layoutActionError: svcLayoutActions.actionErrorMessage
+    readonly property bool layoutRecoveryFailed: svcLayoutActions.recoveryFailed
+    readonly property string layoutRecoveryStatus: svcLayoutActions.recoveryStatus
+    readonly property var layoutPendingRects: svcLayoutActions.pendingRects
+    readonly property string layoutPendingMirror: svcLayoutActions.pendingMirror
 
     readonly property var monitorNumbers: DisplayModel.numberMonitors(root.liveMonitors).byName
     readonly property var projectionInfo: DisplayModel.projectionState(root.allLiveMonitors)
@@ -228,22 +232,14 @@ Item {
     DisplayController {
         id: displayCtrl
 
-        onDiscoveryCompleted: function(monitors) {
+        onDiscoveryCompleted: function(monitors, requestId) {
             console.log(
                 "[Battery Display Profiles] Service monitor discovery completed (" +
                 (Array.isArray(monitors) ? monitors.length : 0) + " monitors discovered)"
             )
             root.hasDiscoveredMonitors = true
 
-            var activeRects = []
-            var dList = Array.isArray(monitors) ? monitors : []
-            for (let r = 0; r < dList.length; r++) {
-                let dm = dList[r]
-                if (dm && dm.width > 0 && (!dm.mirrorOf || dm.mirrorOf === "none")) {
-                    activeRects.push(DisplayModel.logicalRect(dm))
-                }
-            }
-            svcLayoutActions.handleDiscoveryCompleted(activeRects)
+            svcLayoutActions.handleDiscoveryCompleted(root.activeLayoutRects(monitors), requestId)
 
             if (presetController.busy && presetController.waitingForDiscovery) {
                 return
@@ -285,8 +281,8 @@ Item {
             }
         }
 
-        onDiscoveryFailed: function(error) {
-            svcLayoutActions.handleDiscoveryFailed()
+        onDiscoveryFailed: function(error, requestId) {
+            svcLayoutActions.handleDiscoveryFailed(requestId)
             console.warn(
                 "[Battery Display Profiles] Service monitor discovery failed:",
                 error
@@ -429,7 +425,9 @@ Item {
 
     LayoutActionController {
         id: svcLayoutActions
-        onDiscoveryRequested: displayCtrl.discoverMonitors()
+        onDiscoveryRequested: function(requestId) {
+            displayCtrl.discoverMonitors(requestId)
+        }
         onActionFailed: function(label, error) {
             root.showManualOsd(label + " failed", "󰀦")
         }
@@ -862,8 +860,8 @@ Item {
         }
     }
 
-    function refreshMonitors() {
-        return displayCtrl.discoverMonitors()
+    function refreshMonitors(requestId) {
+        return displayCtrl.discoverMonitors(requestId)
     }
 
     function applyDisplayMode(monitorName, mode, vrr) {
@@ -1975,8 +1973,54 @@ Item {
 
     // ---- Overlays, Projection, Orientation, Live Brightness, Edges & Dimming ----
 
+    function activeLayoutRects(monitorsList) {
+        var activeRects = []
+        var dList = Array.isArray(monitorsList) ? monitorsList : (root.liveMonitors || [])
+        for (let r = 0; r < dList.length; r++) {
+            let dm = dList[r]
+            if (dm && dm.width > 0 && (!dm.mirrorOf || dm.mirrorOf === "none")) {
+                activeRects.push(DisplayModel.logicalRect(dm))
+            }
+        }
+        return activeRects
+    }
+
     function clearLayoutActionError() {
         svcLayoutActions.clearError()
+    }
+
+    function clearLayoutRecoveryState() {
+        svcLayoutActions.clearRecoveryState()
+    }
+
+    function setScale(name, scale) {
+        svcLayoutActions.setScale(name, scale)
+    }
+
+    function setMirror(enabled, currentMirrorEnabled) {
+        svcLayoutActions.setMirror(enabled, currentMirrorEnabled)
+    }
+
+    function setRotation(name, degrees) {
+        svcLayoutActions.setRotation(name, degrees)
+    }
+
+    function placeShown(monitorName, side) {
+        var current = root.activeLayoutRects(root.liveMonitors)
+        if (!monitorName || current.length <= 1) return
+        svcLayoutActions.applyLayout(
+            function() { return DisplayModel.placeDisplay(root.activeLayoutRects(root.liveMonitors), monitorName, side) },
+            current
+        )
+    }
+
+    function dropLayout(monitorName, x, y, snap) {
+        var current = root.activeLayoutRects(root.liveMonitors)
+        if (!monitorName || current.length <= 1) return
+        svcLayoutActions.applyLayout(
+            function() { return DisplayModel.dropDisplay(root.activeLayoutRects(root.liveMonitors), monitorName, x, y, snap) },
+            current
+        )
     }
 
     function identifyMonitors() {

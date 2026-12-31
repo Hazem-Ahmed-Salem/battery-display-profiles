@@ -75,7 +75,9 @@ Panel {
     // Delegated sequential Omarchy monitor CLI & text-size controller
     LayoutActionController {
         id: layoutActions
-        onDiscoveryRequested: root.triggerMonitorDiscovery()
+        onDiscoveryRequested: function(requestId) {
+            root.triggerMonitorDiscovery(requestId)
+        }
         onActionFailed: function(label, error) {
             root.svc("showManualOsd", label + " failed", "󰀦")
         }
@@ -84,11 +86,35 @@ Panel {
     readonly property var textSizeStops: layoutActions.textSizeStops
     readonly property bool reflowingText: layoutActions.reflowingText
     readonly property bool actionBusy: layoutActions.busy || (root.pluginService ? Boolean(root.pluginService.layoutActionBusy) : false)
-    readonly property var pendingRects: layoutActions.pendingRects
-    readonly property string pendingMirror: layoutActions.pendingMirror
+    readonly property var pendingRects: (root.pluginService && root.pluginService.layoutPendingRects)
+        ? root.pluginService.layoutPendingRects
+        : layoutActions.pendingRects
+    readonly property string pendingMirror: (root.pluginService && root.pluginService.layoutPendingMirror !== "")
+        ? root.pluginService.layoutPendingMirror
+        : layoutActions.pendingMirror
     readonly property string actionErrorMessage: layoutActions.actionErrorMessage !== ""
         ? layoutActions.actionErrorMessage
         : (root.pluginService ? String(root.pluginService.layoutActionError || "") : "")
+    readonly property bool recoveryFailed: layoutActions.recoveryFailed ||
+        (root.pluginService ? Boolean(root.pluginService.layoutRecoveryFailed) : false)
+    readonly property string recoveryStatus: {
+        if (layoutActions.recoveryStatus !== "" && layoutActions.recoveryStatus !== "recovered") {
+            return layoutActions.recoveryStatus
+        }
+        if (root.pluginService && String(root.pluginService.layoutRecoveryStatus || "") !== "") {
+            return String(root.pluginService.layoutRecoveryStatus)
+        }
+        return layoutActions.recoveryStatus
+    }
+    readonly property bool isPartialRecovery: root.recoveryFailed && root.recoveryStatus === "partial"
+    readonly property string displayedErrorMessage: {
+        if (root.actionErrorMessage !== "") return root.actionErrorMessage
+        if (!root.recoveryFailed) return ""
+        if (root.recoveryStatus === "partial") {
+            return "Partial display recovery: a physical output is active, but some external outputs failed to restore."
+        }
+        return "Display recovery failed: the display configuration may be unusable."
+    }
 
     // First-party Omarchy Night Light service handle (if available)
     readonly property var nightlightService: (root.bar && root.bar.shell && typeof root.bar.shell.serviceFor === "function")
@@ -656,15 +682,15 @@ Panel {
     Connections {
         target: root.displayController
 
-        function onDiscoveryCompleted(monitors) {
+        function onDiscoveryCompleted(monitors, requestId) {
             root.hasDiscoveredMonitors = true
             root.syncConfiguration()
-            layoutActions.handleDiscoveryCompleted(root.layoutRects)
+            layoutActions.handleDiscoveryCompleted(root.layoutRects, requestId)
             root.clampCursor()
         }
 
-        function onDiscoveryFailed(error) {
-            layoutActions.handleDiscoveryFailed()
+        function onDiscoveryFailed(error, requestId) {
+            layoutActions.handleDiscoveryFailed(requestId)
         }
 
         function onModeApplied(monitorName, mode) {
@@ -698,12 +724,13 @@ Panel {
         return null
     }
 
-    function triggerMonitorDiscovery() {
+    function triggerMonitorDiscovery(requestId) {
         root.resolvePluginService()
+        var reqId = (requestId !== undefined && Number(requestId) > 0) ? Math.floor(Number(requestId)) : 0
         if (root.pluginService && typeof root.pluginService.refreshMonitors === "function") {
-            root.pluginService.refreshMonitors()
+            root.pluginService.refreshMonitors(reqId)
         } else if (root.displayController) {
-            root.displayController.discoverMonitors()
+            root.displayController.discoverMonitors(reqId)
         }
     }
 
@@ -1129,6 +1156,11 @@ Panel {
         }
     }
 
+    function clearTransientActionError() {
+        layoutActions.clearError()
+        root.svc("clearLayoutActionError")
+    }
+
     function open() {
         root.resolvePluginService()
         root.closeRotateMenu()
@@ -1137,7 +1169,7 @@ Panel {
         root.pendingDeletePresetName = ""
         root.renamingPresetName = ""
         root.renameInput = ""
-        layoutActions.clearError()
+        root.clearTransientActionError()
         root.cursorActive = false
         root.focusSection = landingSection()
         root.selectedIndex = sectionFirstIndex(root.focusSection)
@@ -1161,7 +1193,7 @@ Panel {
         root.pendingDeletePresetName = ""
         root.renamingPresetName = ""
         root.renameInput = ""
-        layoutActions.clearError()
+        root.clearTransientActionError()
         root.cursorActive = false
         layoutActions.resetPreviewIfIdle()
         root.controller.hide()
@@ -1175,7 +1207,7 @@ Panel {
         root.pendingDeletePresetName = ""
         root.renamingPresetName = ""
         root.renameInput = ""
-        layoutActions.clearError()
+        root.clearTransientActionError()
         root.presetInputFocused = false
         root.cursorActive = false
         if (view === "main") {
@@ -1463,13 +1495,42 @@ Panel {
     function displayedTextPx() { return layoutActions.displayedTextPx() }
     function applyTextSizeStop(idx) { layoutActions.applyTextSizeStop(idx) }
     function adjustTextSize(deltaSteps) { layoutActions.adjustTextSize(deltaSteps) }
-    function setScale(name, scale) { layoutActions.setScale(name, scale) }
-    function setMirror(enabled) { layoutActions.setMirror(enabled, root.mirrorEnabled) }
-    function setRotation(name, degrees) { layoutActions.setRotation(name, degrees) }
+    function setScale(name, scale) {
+        if (root.pluginService && typeof root.pluginService.setScale === "function") {
+            root.pluginService.setScale(name, scale)
+            return
+        }
+        layoutActions.setScale(name, scale)
+    }
+    function setMirror(enabled) {
+        if (root.pluginService && typeof root.pluginService.setMirror === "function") {
+            root.pluginService.setMirror(enabled, root.mirrorEnabled)
+            return
+        }
+        layoutActions.setMirror(enabled, root.mirrorEnabled)
+    }
+    function setRotation(name, degrees) {
+        if (root.pluginService && typeof root.pluginService.setRotation === "function") {
+            root.pluginService.setRotation(name, degrees)
+            return
+        }
+        layoutActions.setRotation(name, degrees)
+    }
     function applyLayout(place) { layoutActions.applyLayout(place, root.layoutRects) }
     function placeShown(side) {
         if (!activeLiveMonitor || !layoutMovable) return
+        if (root.pluginService && typeof root.pluginService.placeShown === "function") {
+            root.pluginService.placeShown(activeLiveMonitor.name, side)
+            return
+        }
         layoutActions.placeShown(activeLiveMonitor.name, side, root.layoutRects)
+    }
+    function dropLayout(name, x, y, snap) {
+        if (root.pluginService && typeof root.pluginService.dropLayout === "function") {
+            root.pluginService.dropLayout(name, x, y, snap)
+            return
+        }
+        root.applyLayout(function() { return DisplayModel.dropDisplay(root.layoutRects, name, x, y, snap) })
     }
 
     function openRotateMenu(name, item, x, y) {
@@ -2230,15 +2291,15 @@ Panel {
                             }
                         }
 
-                        // Inline action error banner (scale / rotate / layout / mirror CLI failures)
+                        // Inline action error / recovery status banner (scale / rotate / layout / mirror CLI failures)
                         Rectangle {
-                            visible: root.actionErrorMessage !== ""
+                            visible: root.displayedErrorMessage !== ""
                             width: parent.width
                             implicitHeight: actionErrRow.implicitHeight + Style.space(14)
                             radius: Style.cornerRadius
-                            color: Qt.alpha(Commons.Color.urgent, 0.14)
+                            color: Qt.alpha(root.isPartialRecovery ? root.accent : Commons.Color.urgent, 0.14)
                             border.width: 1
-                            border.color: Qt.alpha(Commons.Color.urgent, 0.45)
+                            border.color: Qt.alpha(root.isPartialRecovery ? root.accent : Commons.Color.urgent, 0.45)
 
                             Row {
                                 id: actionErrRow
@@ -2251,15 +2312,15 @@ Panel {
 
                                 PlainText {
                                     id: actionErrGlyph
-                                    text: "󰀦"
-                                    color: Commons.Color.urgent
+                                    text: root.isPartialRecovery ? "󰀪" : "󰀦"
+                                    color: root.isPartialRecovery ? root.accent : Commons.Color.urgent
                                     font.pixelSize: Style.font.body
                                     anchors.verticalCenter: parent.verticalCenter
                                 }
 
                                 PlainText {
                                     width: parent.width - actionErrGlyph.implicitWidth - actionErrDismiss.implicitWidth - parent.spacing * 2
-                                    text: root.actionErrorMessage
+                                    text: root.displayedErrorMessage
                                     color: root.fg
                                     font.pixelSize: Style.font.caption
                                     wrapMode: Text.WordWrap
@@ -2268,18 +2329,22 @@ Panel {
 
                                 Button {
                                     id: actionErrDismiss
-                                    text: "Dismiss"
+                                    text: root.actionErrorMessage !== "" ? "Dismiss" : "Clear"
                                     fontSize: Style.font.caption
-                                    foreground: Commons.Color.urgent
-                                    accent: Commons.Color.urgent
+                                    foreground: root.isPartialRecovery ? root.accent : Commons.Color.urgent
+                                    accent: root.isPartialRecovery ? root.accent : Commons.Color.urgent
                                     fontFamily: root.uiFontFamily
                                     horizontalPadding: Style.space(8)
                                     verticalPadding: Style.space(3)
                                     bordered: true
                                     anchors.verticalCenter: parent.verticalCenter
                                     onClicked: {
-                                        layoutActions.clearError()
-                                        root.svc("clearLayoutActionError")
+                                        if (root.actionErrorMessage !== "") {
+                                            root.clearTransientActionError()
+                                        } else if (root.recoveryFailed) {
+                                            layoutActions.clearRecoveryState()
+                                            root.svc("clearLayoutRecoveryState")
+                                        }
                                     }
                                 }
                             }
@@ -3377,7 +3442,7 @@ Panel {
                                         root.openRotateMenu(name, sourceItem, x, y)
                                     }
                                     onLayoutDropped: function(name, x, y, snap) {
-                                        root.applyLayout(function() { return DisplayModel.dropDisplay(root.layoutRects, name, x, y, snap) })
+                                        root.dropLayout(name, x, y, snap)
                                     }
                                     onMonitorClicked: function(name) {
                                         for (let c = 0; c < root.configuredMonitors.length; c++) {

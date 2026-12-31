@@ -15,14 +15,24 @@ Item {
     // Sequential queue for Omarchy monitor CLI actions (scale, layout, mirror, rotate)
     property var queuedActions: []
     property bool awaitingFreshDiscovery: false
-    readonly property bool busy: actionProc.running || queuedActions.length > 0 || awaitingFreshDiscovery
+    property int discoveryRequestId: 0
+    property int awaitedDiscoveryRequestId: 0
+    readonly property bool busy:
+        actionProc.running ||
+        recoveryProc.running ||
+        queuedActions.length > 0 ||
+        awaitingFreshDiscovery
     property var pendingRects: null
     property string pendingMirror: ""
     property string currentActionLabel: ""
     property string actionErrorMessage: ""
+    // Dedicated recovery state: not cleared by clearError() or discovery completion.
+    // recoveryStatus is "", "recovered", "partial", or "failed".
+    property bool recoveryFailed: false
+    property string recoveryStatus: ""
     property string pendingRecoveryScript: ""
 
-    signal discoveryRequested()
+    signal discoveryRequested(int requestId)
     signal actionFailed(string label, string error)
 
     // Clears hover suppression briefly after a text-size reflow lands.
@@ -101,41 +111,62 @@ Item {
         root.actionErrorMessage = ""
     }
 
-    function runAction(command, label, recoveryScript) {
+    function clearRecoveryState() {
+        root.recoveryFailed = false
+        root.recoveryStatus = ""
+    }
+
+    function shellQuote(value) {
+        return "'" + String(value).replace(/'/g, "'\\''") + "'"
+    }
+
+    function runAction(command, label, recoveryScript, meta) {
         var actionLabel = label || "Display action"
         var recovery = typeof recoveryScript === "string" ? recoveryScript : ""
+        var actionMeta = (meta && typeof meta === "object") ? meta : null
         if (root.busy) {
-            queuedActions = queuedActions.concat([{ command: command, label: actionLabel, recoveryScript: recovery }])
+            queuedActions = queuedActions.concat([{ command: command, label: actionLabel, recoveryScript: recovery, meta: actionMeta }])
             return
         }
         root.actionErrorMessage = ""
         root.currentActionLabel = actionLabel
         root.pendingRecoveryScript = recovery
+        if (actionMeta) {
+            if (actionMeta.pendingMirror !== undefined) root.pendingMirror = actionMeta.pendingMirror
+            if (actionMeta.pendingRects !== undefined) root.pendingRects = actionMeta.pendingRects
+        }
         actionProc.command = command
         actionProc.running = true
     }
 
     function runNextAction() {
-        if (actionProc.running || awaitingFreshDiscovery) return
+        if (actionProc.running || recoveryProc.running || awaitingFreshDiscovery) return
         if (queuedActions.length === 0) {
-            root.discoveryRequested()
+            root.discoveryRequested(0)
             return
         }
         var next = queuedActions[0]
         if (next.layout) {
             awaitingFreshDiscovery = true
-            root.discoveryRequested()
+            discoveryRequestId += 1
+            awaitedDiscoveryRequestId = discoveryRequestId
+            root.discoveryRequested(awaitedDiscoveryRequestId)
             return
         }
         queuedActions = queuedActions.slice(1)
         root.currentActionLabel = next.label || "Display action"
         root.pendingRecoveryScript = typeof next.recoveryScript === "string" ? next.recoveryScript : ""
+        if (next.meta && typeof next.meta === "object") {
+            if (next.meta.pendingMirror !== undefined) root.pendingMirror = next.meta.pendingMirror
+            if (next.meta.pendingRects !== undefined) root.pendingRects = next.meta.pendingRects
+        }
         actionProc.command = next.command
         actionProc.running = true
     }
 
-    function handleDiscoveryCompleted(layoutRects) {
+    function handleDiscoveryCompleted(layoutRects, requestId) {
         if (root.awaitingFreshDiscovery) {
+            if (requestId !== undefined && requestId !== root.awaitedDiscoveryRequestId) return
             root.placeQueuedLayout(layoutRects)
         } else if (!root.busy) {
             root.pendingRects = null
@@ -143,13 +174,24 @@ Item {
         }
     }
 
-    function handleDiscoveryFailed() {
-        if (root.awaitingFreshDiscovery) {
-            root.awaitingFreshDiscovery = false
-            root.pendingRects = null
-            root.pendingMirror = ""
-            root.runNextAction()
+    function handleDiscoveryFailed(requestId) {
+        if (!root.awaitingFreshDiscovery) return
+        if (requestId !== undefined && requestId !== root.awaitedDiscoveryRequestId) return
+
+        root.awaitingFreshDiscovery = false
+        root.awaitedDiscoveryRequestId = 0
+        root.pendingRects = null
+        root.pendingMirror = ""
+
+        if (root.queuedActions.length > 0 && root.queuedActions[0].layout) {
+            root.queuedActions = root.queuedActions.slice(1)
+            root.actionErrorMessage = "Layout failed: unable to discover monitors."
+            console.warn(
+                "[Battery Display Profiles] Monitor discovery failed for queued layout."
+            )
         }
+
+        Qt.callLater(root.runNextAction)
     }
 
     function layoutCommand(rects) {
@@ -162,6 +204,7 @@ Item {
 
     function placeQueuedLayout(layoutRects) {
         awaitingFreshDiscovery = false
+        awaitedDiscoveryRequestId = 0
         var next = queuedActions[0]
         queuedActions = queuedActions.slice(1)
         var rects = next.layout()
@@ -177,13 +220,27 @@ Item {
     }
 
     function setScale(name, scale) {
-        runAction(["omarchy-hyprland-monitor-scaling", "--monitor", name, String(scale)], "Scale")
+        var connector = String(name || "")
+        if (!DisplayModel.isSafeConnectorName(connector)) return
+
+        var value = Number(scale)
+        // omarchy-hyprland-monitor-scaling accepts scales in [1, 4].
+        if (!isFinite(value) || value < 1 || value > 4) return
+
+        runAction(
+            ["omarchy-hyprland-monitor-scaling", "--monitor", connector, String(value)],
+            "Scale"
+        )
     }
 
     function setMirror(enabled, currentMirrorEnabled) {
         if (enabled === currentMirrorEnabled) return
-        pendingMirror = enabled ? "on" : "off"
-        runAction(["omarchy-hyprland-monitor-internal-mirror", enabled ? "on" : "off"], "Mirror")
+        runAction(
+            ["omarchy-hyprland-monitor-internal-mirror", enabled ? "on" : "off"],
+            "Mirror",
+            "",
+            { pendingMirror: enabled ? "on" : "off" }
+        )
     }
 
     function setRotation(name, degrees) {
@@ -265,14 +322,13 @@ Item {
                 'if [[ -n "$EXT_LUA" ]]; then hyprctl eval "$EXT_LUA" >/dev/null || exit 1; wait_active "$EXT_MON" || exit 1; fi\n' +
                 'ensure_internal || exit 1\n' +
                 'omarchy-hyprland-monitor-internal-mirror on\n'
-            pendingMirror = "on"
-            runAction(["bash", "-c", mirrorScript, "proj-mirror", internal, ext, cleanSide, extLua], "Mirror")
+            runAction(["bash", "-c", mirrorScript, "proj-mirror", internal, ext, cleanSide, extLua], "Mirror", "", { pendingMirror: "on" })
             return true
         }
 
         if (cleanMode === "internal") {
             let disableLines = ""
-            let restoreLines = ""
+            let restoreCalls = ""
             let disabledCount = 0
             for (let i = 0; i < proj.externalNames.length; i++) {
                 let en = proj.externalNames[i]
@@ -281,19 +337,48 @@ Item {
                 for (let j = 0; j < list.length; j++) {
                     if (list[j] && list[j].name === en) { em = list[j]; break }
                 }
-                let emPos = (em && isFinite(Number(em.x)) && isFinite(Number(em.y)))
-                    ? (Math.round(Number(em.x)) + "x" + Math.round(Number(em.y)))
-                    : "auto"
-                let restoreLua = em ? reenableMonitorLua(em, emPos) : ""
-                if (restoreLua !== "") {
-                    restoreLines += '  hyprctl eval \'' + restoreLua + '\' >/dev/null 2>&1 || true\n'
+                if (em && em.disabled !== true) {
+                    let emPos = (isFinite(Number(em.x)) && isFinite(Number(em.y)))
+                        ? (Math.round(Number(em.x)) + "x" + Math.round(Number(em.y)))
+                        : "auto"
+                    let restoreLua = reenableMonitorLua(em, emPos)
+                    if (restoreLua !== "") {
+                        restoreCalls += '  restore_one ' + shellQuote(en) + ' ' + shellQuote(restoreLua) + '\n'
+                    }
                 }
                 disableLines += 'hyprctl eval \'hl.monitor({ output = "' + en + '", disabled = true })\' >/dev/null || { restore_externals; exit 1; }\n'
                 disabledCount++
             }
+            let restoreHelpers =
+                'is_active() {\n' +
+                '  local out="$1"\n' +
+                '  hyprctl monitors all -j 2>/dev/null | jq -e --arg n "$out" \'any(.[]; .name == $n and .disabled == false)\' >/dev/null 2>&1\n' +
+                '}\n' +
+                'restore_failed=0\n' +
+                'failed_outputs=""\n' +
+                'restore_one() {\n' +
+                '  local output="$1"\n' +
+                '  local lua="$2"\n' +
+                '  if is_active "$output"; then\n' +
+                '    return 0\n' +
+                '  fi\n' +
+                '  if ! hyprctl eval "$lua" >/dev/null 2>&1; then\n' +
+                '    echo "Failed to issue restore command for $output" >&2\n' +
+                '    restore_failed=1\n' +
+                '    failed_outputs="${failed_outputs:+$failed_outputs, }$output"\n' +
+                '    return 1\n' +
+                '  fi\n' +
+                '  if ! wait_active "$output"; then\n' +
+                '    echo "Output $output did not become active" >&2\n' +
+                '    restore_failed=1\n' +
+                '    failed_outputs="${failed_outputs:+$failed_outputs, }$output"\n' +
+                '    return 1\n' +
+                '  fi\n' +
+                '  return 0\n' +
+                '}\n'
             let restoreFn =
                 'restore_externals() {\n' +
-                (restoreLines !== "" ? restoreLines : '  :\n') +
+                (restoreCalls !== "" ? restoreCalls : '  :\n') +
                 '}\n'
             let postCheck = disabledCount > 0
                 ? ('sleep 0.25\n' +
@@ -304,19 +389,54 @@ Item {
                    'fi\n')
                 : ""
             let internalScript = helpers +
+                restoreHelpers +
                 restoreFn +
                 'clear_mirror\n' +
                 'ensure_internal || exit 1\n' +
                 disableLines +
                 postCheck
-            let recoveryScript = restoreLines !== ""
-                ? ('set -u\n' +
-                   'if ! hyprctl monitors all -j 2>/dev/null | jq -e "any(.[]; .disabled == false)" >/dev/null 2>&1; then\n' +
-                   restoreLines +
-                   'fi\n')
-                : ""
-            pendingMirror = "off"
-            runAction(["bash", "-c", internalScript, "proj-internal", internal, ext, cleanSide, ""], "Laptop only", recoveryScript)
+            let recoveryScript =
+                'set -u\n' +
+                'wait_active() {\n' +
+                '  local out="$1" i=0\n' +
+                '  while (( i < 20 )); do\n' +
+                '    if hyprctl monitors all -j 2>/dev/null | jq -e --arg n "$out" \'any(.[]; .name == $n and .disabled == false)\' >/dev/null 2>&1; then\n' +
+                '      return 0\n' +
+                '    fi\n' +
+                '    sleep 0.1; i=$((i + 1))\n' +
+                '  done\n' +
+                '  return 1\n' +
+                '}\n' +
+                'physical_active() {\n' +
+                '  local out\n' +
+                '  out=$(hyprctl monitors all -j 2>/dev/null) || return 1\n' +
+                '  printf \'%s\' "$out" | jq -e \'any(.[]; .name != "FALLBACK" and .disabled == false)\' >/dev/null 2>&1\n' +
+                '}\n' +
+                restoreHelpers +
+                restoreFn +
+                (restoreCalls !== ""
+                    ? ('echo "Verifying and restoring previously active external outputs." >&2\n' +
+                       'restore_externals\n')
+                    : 'echo "No previously active external outputs to restore." >&2\n') +
+                'phys_ok=0\n' +
+                'i=0\n' +
+                'while (( i < 30 )); do\n' +
+                '  if physical_active; then\n' +
+                '    phys_ok=1\n' +
+                '    break\n' +
+                '  fi\n' +
+                '  sleep 0.1; i=$((i + 1))\n' +
+                'done\n' +
+                'if (( phys_ok == 0 )); then\n' +
+                '  echo "CRITICAL: Unable to restore or verify a physical output." >&2\n' +
+                '  exit 1\n' +
+                'fi\n' +
+                'if (( restore_failed != 0 )); then\n' +
+                '  echo "PARTIAL: Physical output is active, but failed to restore: $failed_outputs" >&2\n' +
+                '  exit 2\n' +
+                'fi\n' +
+                'exit 0\n'
+            runAction(["bash", "-c", internalScript, "proj-internal", internal, ext, cleanSide, ""], "Laptop only", recoveryScript, { pendingMirror: "off" })
             return true
         }
 
@@ -335,8 +455,7 @@ Item {
                 '  [[ -n "$EXT_LUA" ]] && hyprctl eval "$EXT_LUA" >/dev/null || true\n' +
                 '  wait_active "$EXT_MON" || true\n' +
                 'fi\n'
-            pendingMirror = "off"
-            runAction(["bash", "-c", externalScript, "proj-external", internal, ext, cleanSide, enableExtLua], "Screen only")
+            runAction(["bash", "-c", externalScript, "proj-external", internal, ext, cleanSide, enableExtLua], "Screen only", "", { pendingMirror: "off" })
             return true
         }
 
@@ -369,8 +488,7 @@ Item {
                 '  # shellcheck disable=SC2086\n' +
                 '  omarchy-hyprland-monitor-layout $layout_args || exit 1\n' +
                 'fi\n'
-            pendingMirror = "off"
-            runAction(["bash", "-c", extendScript, "proj-extend", internal, ext, cleanSide, extendLua], "Extend")
+            runAction(["bash", "-c", extendScript, "proj-extend", internal, ext, cleanSide, extendLua], "Extend", "", { pendingMirror: "off" })
             return true
         }
 
@@ -395,9 +513,8 @@ Item {
     function applyLayout(place, layoutRects) {
         var rects = place()
         if (!rects || DisplayModel.sameLayout(rects, DisplayModel.normalizeLayout(DisplayModel.copyRects(layoutRects)))) return
-        pendingRects = rects
         if (root.busy) queuedActions = queuedActions.concat([{ layout: place, label: "Layout" }])
-        else runAction(layoutCommand(rects), "Layout")
+        else runAction(layoutCommand(rects), "Layout", "", { pendingRects: rects })
     }
 
     function placeShown(monitorName, side, layoutRects) {
@@ -424,14 +541,18 @@ Item {
                 root.actionErrorMessage = label + " failed: " + err
                 root.queuedActions = []
                 root.awaitingFreshDiscovery = false
+                root.awaitedDiscoveryRequestId = 0
                 root.pendingRects = null
                 root.pendingMirror = ""
                 root.actionFailed(label, err)
-                if (recoveryScript !== "" && !recoveryProc.running) {
-                    recoveryProc.command = ["bash", "-c", recoveryScript, "display-recovery"]
-                    recoveryProc.running = true
+                if (recoveryScript !== "") {
+                    if (!recoveryProc.running) {
+                        recoveryProc.command = ["bash", "-c", recoveryScript, "display-recovery"]
+                        recoveryProc.running = true
+                    }
+                    return
                 }
-                Qt.callLater(function() { root.discoveryRequested() })
+                Qt.callLater(function() { root.discoveryRequested(0) })
                 return
             }
             root.actionErrorMessage = ""
@@ -444,13 +565,54 @@ Item {
         stdout: StdioCollector { waitForEnd: true }
         stderr: StdioCollector { id: recoveryStderr; waitForEnd: true }
         onExited: function(exitCode) {
-            if (exitCode !== 0) {
+            if (exitCode === 0) {
+                root.recoveryFailed = false
+                root.recoveryStatus = "recovered"
+                Qt.callLater(function() {
+                    if (root.queuedActions.length > 0) {
+                        root.runNextAction()
+                    } else {
+                        root.discoveryRequested(0)
+                    }
+                })
+                return
+            }
+
+            var recoveryError = String(recoveryStderr.text || "").trim()
+            if (recoveryError === "") {
+                recoveryError = "exit code " + exitCode
+            }
+
+            root.recoveryFailed = true
+            if (exitCode === 2) {
+                root.recoveryStatus = "partial"
+                root.actionErrorMessage =
+                    "Display recovery was partial. A physical output is active, but some external outputs failed to restore: " +
+                    recoveryError
+                console.warn(
+                    "[Battery Display Profiles] Display recovery partial:",
+                    recoveryError
+                )
+            } else {
+                root.recoveryStatus = "failed"
+                root.actionErrorMessage =
+                    "Display recovery failed. The display configuration may be unusable: " +
+                    recoveryError
                 console.warn(
                     "[Battery Display Profiles] Display recovery failed:",
-                    String(recoveryStderr.text || "").trim() || ("exit code " + exitCode)
+                    recoveryError
                 )
             }
-            Qt.callLater(function() { root.discoveryRequested() })
+
+            root.queuedActions = []
+            root.awaitingFreshDiscovery = false
+            root.awaitedDiscoveryRequestId = 0
+            root.pendingRects = null
+            root.pendingMirror = ""
+
+            Qt.callLater(function() {
+                root.discoveryRequested(0)
+            })
         }
     }
 
