@@ -27,7 +27,7 @@ Item {
     property string currentActionLabel: ""
     property string actionErrorMessage: ""
     // Dedicated recovery state: not cleared by clearError() or discovery completion.
-    // recoveryStatus is "", "recovered", "partial", or "failed".
+    // recoveryStatus is "", "recovering", "recovered", "partial", or "failed".
     property bool recoveryFailed: false
     property string recoveryStatus: ""
     property string pendingRecoveryScript: ""
@@ -166,7 +166,7 @@ Item {
 
     function handleDiscoveryCompleted(layoutRects, requestId) {
         if (root.awaitingFreshDiscovery) {
-            if (requestId !== undefined && requestId !== root.awaitedDiscoveryRequestId) return
+            if (typeof requestId !== "number" || requestId <= 0 || requestId !== root.awaitedDiscoveryRequestId) return
             root.placeQueuedLayout(layoutRects)
         } else if (!root.busy) {
             root.pendingRects = null
@@ -176,14 +176,14 @@ Item {
 
     function handleDiscoveryFailed(requestId) {
         if (!root.awaitingFreshDiscovery) return
-        if (requestId !== undefined && requestId !== root.awaitedDiscoveryRequestId) return
+        if (typeof requestId !== "number" || requestId <= 0 || requestId !== root.awaitedDiscoveryRequestId) return
 
         root.awaitingFreshDiscovery = false
         root.awaitedDiscoveryRequestId = 0
         root.pendingRects = null
         root.pendingMirror = ""
 
-        if (root.queuedActions.length > 0 && root.queuedActions[0].layout) {
+        if (root.queuedActions.length > 0 && root.queuedActions[0] && root.queuedActions[0].layout) {
             root.queuedActions = root.queuedActions.slice(1)
             root.actionErrorMessage = "Layout failed: unable to discover monitors."
             console.warn(
@@ -205,9 +205,38 @@ Item {
     function placeQueuedLayout(layoutRects) {
         awaitingFreshDiscovery = false
         awaitedDiscoveryRequestId = 0
+        if (queuedActions.length === 0) return
+
         var next = queuedActions[0]
         queuedActions = queuedActions.slice(1)
-        var rects = next.layout()
+
+        if (!next || typeof next.layout !== "function") {
+            root.pendingRects = null
+            root.actionErrorMessage = "Layout failed: invalid queued layout action."
+            console.warn("[Battery Display Profiles] Invalid queued layout action.")
+            Qt.callLater(root.runNextAction)
+            return
+        }
+
+        if (!Array.isArray(layoutRects)) {
+            root.pendingRects = null
+            root.actionErrorMessage = "Layout failed: invalid monitor discovery data."
+            console.warn("[Battery Display Profiles] Invalid discovery data for queued layout.")
+            Qt.callLater(root.runNextAction)
+            return
+        }
+
+        var rects = null
+        try {
+            rects = next.layout()
+        } catch (err) {
+            root.pendingRects = null
+            root.actionErrorMessage = "Layout failed: " + String(err)
+            console.warn("[Battery Display Profiles] Exception computing queued layout:", err)
+            Qt.callLater(root.runNextAction)
+            return
+        }
+
         if (rects && !DisplayModel.sameLayout(rects, DisplayModel.normalizeLayout(DisplayModel.copyRects(layoutRects)))) {
             pendingRects = rects
             root.currentActionLabel = "Layout"
@@ -221,16 +250,24 @@ Item {
 
     function setScale(name, scale) {
         var connector = String(name || "")
-        if (!DisplayModel.isSafeConnectorName(connector)) return
+        if (!DisplayModel.isSafeConnectorName(connector)) return false
+        if (scale === null || scale === undefined || String(scale).trim() === "") {
+            root.actionErrorMessage = "Scale failed: invalid scale value."
+            return false
+        }
 
         var value = Number(scale)
-        // omarchy-hyprland-monitor-scaling accepts scales in [1, 4].
-        if (!isFinite(value) || value < 1 || value > 4) return
+        // omarchy-hyprland-monitor-scaling accepts decimal numbers in [1, 4].
+        if (!isFinite(value) || value < 1 || value > 4) {
+            root.actionErrorMessage = "Scale failed: value must be between 1 and 4."
+            return false
+        }
 
         runAction(
             ["omarchy-hyprland-monitor-scaling", "--monitor", connector, String(value)],
             "Scale"
         )
+        return true
     }
 
     function setMirror(enabled, currentMirrorEnabled) {
@@ -244,10 +281,20 @@ Item {
     }
 
     function setRotation(name, degrees) {
-        if (!DisplayModel.isSafeConnectorName(String(name || ""))) return
-        var deg = Math.round(Number(degrees) || 0)
-        if (deg !== 0 && deg !== 90 && deg !== 180 && deg !== 270) return
-        runAction(["omarchy-hyprland-monitor-rotate", "--monitor", name, String(deg)], "Rotate")
+        var connector = String(name || "")
+        if (!DisplayModel.isSafeConnectorName(connector)) return false
+        if (degrees === null || degrees === undefined || String(degrees).trim() === "") {
+            root.actionErrorMessage = "Rotation failed: invalid rotation angle."
+            return false
+        }
+        var deg = Number(degrees)
+        // omarchy-hyprland-monitor-rotate accepts exactly 0, 90, 180, or 270.
+        if (!isFinite(deg) || (deg !== 0 && deg !== 90 && deg !== 180 && deg !== 270)) {
+            root.actionErrorMessage = "Rotation failed: angle must be 0, 90, 180, or 270."
+            return false
+        }
+        runAction(["omarchy-hyprland-monitor-rotate", "--monitor", connector, String(deg)], "Rotate")
+        return true
     }
 
     function reenableMonitorLua(mon, position) {
@@ -335,16 +382,15 @@ Item {
                 if (!DisplayModel.isSafeConnectorName(en)) continue
                 let em = null
                 for (let j = 0; j < list.length; j++) {
-                    if (list[j] && list[j].name === en) { em = list[j]; break }
+                    if (list[j] && typeof list[j].name === "string" && list[j].name === en) { em = list[j]; break }
                 }
-                if (em && em.disabled !== true) {
-                    let emPos = (isFinite(Number(em.x)) && isFinite(Number(em.y)))
-                        ? (Math.round(Number(em.x)) + "x" + Math.round(Number(em.y)))
-                        : "auto"
-                    let restoreLua = reenableMonitorLua(em, emPos)
-                    if (restoreLua !== "") {
-                        restoreCalls += '  restore_one ' + shellQuote(en) + ' ' + shellQuote(restoreLua) + '\n'
-                    }
+                if (!em || em.disabled === true) continue
+                let emPos = (isFinite(Number(em.x)) && isFinite(Number(em.y)))
+                    ? (Math.round(Number(em.x)) + "x" + Math.round(Number(em.y)))
+                    : "auto"
+                let restoreLua = reenableMonitorLua(em, emPos)
+                if (restoreLua !== "") {
+                    restoreCalls += '  restore_one ' + shellQuote(en) + ' ' + shellQuote(restoreLua) + '\n'
                 }
                 disableLines += 'hyprctl eval \'hl.monitor({ output = "' + en + '", disabled = true })\' >/dev/null || { restore_externals; exit 1; }\n'
                 disabledCount++
@@ -355,11 +401,13 @@ Item {
                 '  hyprctl monitors all -j 2>/dev/null | jq -e --arg n "$out" \'any(.[]; .name == $n and .disabled == false)\' >/dev/null 2>&1\n' +
                 '}\n' +
                 'restore_failed=0\n' +
+                'restore_ok=0\n' +
                 'failed_outputs=""\n' +
                 'restore_one() {\n' +
                 '  local output="$1"\n' +
                 '  local lua="$2"\n' +
                 '  if is_active "$output"; then\n' +
+                '    restore_ok=$((restore_ok + 1))\n' +
                 '    return 0\n' +
                 '  fi\n' +
                 '  if ! hyprctl eval "$lua" >/dev/null 2>&1; then\n' +
@@ -374,16 +422,23 @@ Item {
                 '    failed_outputs="${failed_outputs:+$failed_outputs, }$output"\n' +
                 '    return 1\n' +
                 '  fi\n' +
+                '  restore_ok=$((restore_ok + 1))\n' +
                 '  return 0\n' +
                 '}\n'
             let restoreFn =
                 'restore_externals() {\n' +
+                '  restore_failed=0\n' +
+                '  restore_ok=0\n' +
+                '  failed_outputs=""\n' +
                 (restoreCalls !== "" ? restoreCalls : '  :\n') +
+                '  return "$restore_failed"\n' +
                 '}\n'
             let postCheck = disabledCount > 0
                 ? ('sleep 0.25\n' +
                    'if ! wait_active "$INT_MON"; then\n' +
-                   '  restore_externals\n' +
+                   '  if ! restore_externals; then\n' +
+                   '    echo "Failed to restore external outputs: $failed_outputs" >&2\n' +
+                   '  fi\n' +
                    '  echo "Internal monitor did not stay active after disabling external displays" >&2\n' +
                    '  exit 1\n' +
                    'fi\n')
@@ -407,16 +462,18 @@ Item {
                 '  done\n' +
                 '  return 1\n' +
                 '}\n' +
+                '# Hyprland exposes FALLBACK as its sole virtual output when no physical display is active.\n' +
                 'physical_active() {\n' +
                 '  local out\n' +
                 '  out=$(hyprctl monitors all -j 2>/dev/null) || return 1\n' +
-                '  printf \'%s\' "$out" | jq -e \'any(.[]; .name != "FALLBACK" and .disabled == false)\' >/dev/null 2>&1\n' +
+                '  printf \'%s\' "$out" | jq -e \'any(.[]; (.name // "") != "" and ((.name // "") | ascii_upcase) != "FALLBACK" and .disabled == false)\' >/dev/null 2>&1\n' +
                 '}\n' +
                 restoreHelpers +
                 restoreFn +
+                'restore_rc=0\n' +
                 (restoreCalls !== ""
                     ? ('echo "Verifying and restoring previously active external outputs." >&2\n' +
-                       'restore_externals\n')
+                       'restore_externals || restore_rc=$?\n')
                     : 'echo "No previously active external outputs to restore." >&2\n') +
                 'phys_ok=0\n' +
                 'i=0\n' +
@@ -431,8 +488,12 @@ Item {
                 '  echo "CRITICAL: Unable to restore or verify a physical output." >&2\n' +
                 '  exit 1\n' +
                 'fi\n' +
-                'if (( restore_failed != 0 )); then\n' +
-                '  echo "PARTIAL: Physical output is active, but failed to restore: $failed_outputs" >&2\n' +
+                'if (( restore_rc != 0 )); then\n' +
+                '  if (( restore_ok > 0 )); then\n' +
+                '    echo "PARTIAL: Physical output is active; restored $restore_ok external output(s), failed: $failed_outputs" >&2\n' +
+                '  else\n' +
+                '    echo "PARTIAL: Physical output is active, but no required external outputs could be restored: $failed_outputs" >&2\n' +
+                '  fi\n' +
                 '  exit 2\n' +
                 'fi\n' +
                 'exit 0\n'
@@ -452,8 +513,13 @@ Item {
                 'omarchy-hyprland-monitor-internal off || exit 1\n' +
                 'sleep 0.25\n' +
                 'if ! wait_active "$EXT_MON"; then\n' +
-                '  [[ -n "$EXT_LUA" ]] && hyprctl eval "$EXT_LUA" >/dev/null || true\n' +
-                '  wait_active "$EXT_MON" || true\n' +
+                '  echo "External monitor $EXT_MON became inactive; restoring internal display" >&2\n' +
+                '  if ! ensure_internal || ! wait_active "$INT_MON"; then\n' +
+                '    echo "CRITICAL: Failed to restore internal display $INT_MON after Screen-only failure" >&2\n' +
+                '    exit 1\n' +
+                '  fi\n' +
+                '  echo "Screen-only transition failed; internal display $INT_MON was restored" >&2\n' +
+                '  exit 1\n' +
                 'fi\n'
             runAction(["bash", "-c", externalScript, "proj-external", internal, ext, cleanSide, enableExtLua], "Screen only", "", { pendingMirror: "off" })
             return true
@@ -547,6 +613,7 @@ Item {
                 root.actionFailed(label, err)
                 if (recoveryScript !== "") {
                     if (!recoveryProc.running) {
+                        root.recoveryStatus = "recovering"
                         recoveryProc.command = ["bash", "-c", recoveryScript, "display-recovery"]
                         recoveryProc.running = true
                     }

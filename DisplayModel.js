@@ -668,6 +668,7 @@ function isSafeConnectorName(name) {
     return typeof name === "string" && /^[A-Za-z0-9._-]+$/.test(name)
 }
 
+// Hyprland exposes FALLBACK as its sole virtual output when no physical display is active.
 function isVirtualOutputName(name) {
     return /^FALLBACK$/i.test(String(name || "").trim())
 }

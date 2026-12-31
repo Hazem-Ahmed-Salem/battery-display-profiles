@@ -2076,13 +2076,16 @@ Item {
     }
 
     function rotateTarget(target, degrees) {
-        var deg = Math.round(Number(degrees) || 0)
-        if (deg !== 0 && deg !== 90 && deg !== 180 && deg !== 270) {
+        if (degrees === null || degrees === undefined || String(degrees).trim() === "") {
+            return "error: degrees must be 0, 90, 180, or 270"
+        }
+        var deg = Number(degrees)
+        if (!isFinite(deg) || (deg !== 0 && deg !== 90 && deg !== 180 && deg !== 270)) {
             return "error: degrees must be 0, 90, 180, or 270"
         }
         var connector = root.resolveLiveConnector(target)
         if (!DisplayModel.isSafeConnectorName(connector)) return "error: no matching monitor"
-        svcLayoutActions.setRotation(connector, deg)
+        if (!svcLayoutActions.setRotation(connector, deg)) return "error: invalid rotation"
         root.showManualOsd(connector + " · " + deg + "°", "󰑵")
         return "ok: " + connector + " " + deg
     }
