@@ -84,22 +84,6 @@ omarchy plugin disable hazem.battery.display
 omarchy plugin remove hazem.battery.display --yes
 ```
 
----
-
-### Option 2: Manual Installation & Uninstallation
-
-#### Manual Install
-```bash
-# 1. Clone into your local Omarchy plugins directory
-git clone https://github.com/Hazem-Ahmed-Salem/battery-display-profiles.git ~/.config/omarchy/plugins/battery-display-profiles
-
-# 2. Rescan plugins to register the new plugin
-omarchy-shell shell rescanPlugins
-
-# 3. Enable the bar widget (left, center, or right)
-omarchy plugin enable hazem.battery.display right
-```
-
 #### Manual Uninstall
 ```bash
 # 1. Disable the plugin
